@@ -57,10 +57,17 @@ impl Access {
         }
     }
     pub fn permits(self, root: &Path, name: &str, args: &Value) -> bool {
+        // Meta tools that only return instructions never modify anything and do
+        // not need a confirmation in any mode.
+        if name == "skill" {
+            return true;
+        }
         match self {
             Self::Ask => false,
             Self::Full => true,
             Self::Auto => match name {
+                // Reading a skill only returns bundled instructions; it has no side effects.
+                "skill" => true,
                 "bash" => {
                     let cwd_ok = match args.get("cwd").and_then(Value::as_str) {
                         None | Some("") => true,

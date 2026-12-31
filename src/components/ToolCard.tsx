@@ -17,6 +17,7 @@ const labels: Record<string, string> = {
   edit_file: 'Правка',
   apply_patch: 'Патч',
   webfetch: 'Загрузка страницы',
+  skill: 'Навык',
   list_dir: 'Список файлов',
   bash: 'Терминал',
   grep: 'Поиск',
@@ -67,6 +68,7 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
               t.args?.url ??
               t.args?.pattern ??
               t.args?.path ??
+              t.args?.name ??
               (t.args?.patch ? String(t.args.patch).split('\n')[0] : undefined) ??
               t.args?.ref ??
               t.args?.selector ??

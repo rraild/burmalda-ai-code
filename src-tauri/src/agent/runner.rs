@@ -67,19 +67,15 @@ pub async fn run(
     stop: &CancellationToken,
 ) -> Result<()> {
     let model = &options.model.id;
-    input.insert(
-        0,
-        types::message(
-            "developer",
-            &prompt::instructions(
-                root,
-                default_workspace,
-                model,
-                &options.model.name,
-                options.access,
-            ),
-        ),
+    let mut developer = prompt::instructions(
+        root,
+        default_workspace,
+        model,
+        &options.model.name,
+        options.access,
     );
+    developer.push_str(&super::context::Context::load(root).prompt_section());
+    input.insert(0, types::message("developer", &developer));
     let schemas = tools::schemas();
     let show_browser = state.db.settings().is_ok_and(|s| s.show_browser);
     let mut turn = crate::llm::codex::TurnState::default();
