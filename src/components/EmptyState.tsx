@@ -1,5 +1,4 @@
 import {
-  FolderOpen,
   ArrowRight,
   LogIn,
   Users,
@@ -32,7 +31,7 @@ const starters = [
 ]
 
 export function EmptyState() {
-  const { workspace, pick, loading, id, create } = useSessions()
+  const { workspace, loading, id, create } = useSessions()
   const { accounts, login } = useAccounts()
   const open = useSettings((s) => s.open)
   if (loading)
@@ -41,23 +40,8 @@ export function EmptyState() {
         <LoaderCircle className="animate-spin" />
       </div>
     )
-  if (!workspace && (accounts.some((a) => a.enabled && a.status === 'ok') || !id))
-    return (
-      <div className="empty">
-        <img className="project-art" src="/project.svg" alt="" />
-        <h1>С чего начнём?</h1>
-        <p>
-          Задайте вопрос или вставьте код в чат.
-          <br />
-          Для работы с файлами и командами выберите папку.
-        </p>
-        <button className="primary" onClick={pick} title="Открыть папку (Ctrl+O)">
-          <FolderOpen />
-          Выбрать папку
-        </button>
-      </div>
-    )
-  if (!id)
+  const connected = accounts.some((a) => a.enabled && a.status === 'ok')
+  if (!id && workspace)
     return (
       <div className="empty">
         <h1>Не удалось открыть чат</h1>
@@ -66,16 +50,14 @@ export function EmptyState() {
         </button>
       </div>
     )
-  if (!accounts.some((a) => a.enabled && a.status === 'ok')) {
+  if (!connected && id) {
     const limited = accounts.some((a) => a.enabled && a.status === 'limited')
     return (
       <div className="empty">
-        <div className="welcome-mark" aria-hidden="true">
-          <img width="58" src="/brand.svg" alt="" />
-        </div>
+        <img width="64" src="/brand.svg" alt="" />
         <h1>
           {!accounts.length
-            ? 'Войдите в ChatGPT'
+            ? 'Подключите ChatGPT'
             : limited
               ? 'Достигнут лимит ChatGPT'
               : 'Нет доступных аккаунтов'}
@@ -101,10 +83,20 @@ export function EmptyState() {
       </div>
     )
   }
+  if (!workspace)
+    return (
+      <div className="empty">
+        <img className="project-art" src="/project.svg" alt="" />
+        <h1>Чат с кодом</h1>
+        <p>
+          Вставьте код или откройте папку <kbd>Ctrl O</kbd>
+        </p>
+      </div>
+    )
   return (
     <div className="empty">
-      <img src="/brand.svg" alt="" width="46" />
-      <h1>С чего начнём?</h1>
+      <img className="project-art" src="/project.svg" alt="" />
+      <h1>{workspace.name}</h1>
       <div className="starters">
         {starters.map(({ icon: Icon, title, text }) => (
           <button

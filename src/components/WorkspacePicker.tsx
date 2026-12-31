@@ -1,69 +1,68 @@
 import { FolderOpen, ChevronDown, FolderPlus, Check, FolderMinus } from 'lucide-react'
-import { useState } from 'react'
 import { useSessions } from '../stores/sessionStore'
+import { useChat } from '../stores/chatStore'
+import {
+  GlassDropdownMenu,
+  GlassDropdownMenuContent,
+  GlassDropdownMenuItem,
+  GlassDropdownMenuSeparator,
+  GlassDropdownMenuTrigger,
+} from './liquid-glass/glass-dropdown-menu'
+
 export function WorkspacePicker() {
-  const { workspace, workspaces, pick, project } = useSessions()
-  const [open, toggle] = useState(false)
+  const { id, workspace, workspaces, pick, project } = useSessions()
+  const busy = useChat((s) => !!s.chats[id]?.run || !!s.chats[id]?.pending)
+  const name = workspace?.name ?? 'Выбрать папку'
+  if (!workspaces.length)
+    return (
+      <button className="picker" disabled={busy} onClick={pick} title="Выбрать папку (Ctrl+O)">
+        <FolderOpen />
+        {name}
+        <kbd>Ctrl O</kbd>
+      </button>
+    )
   return (
-    <div
-      className="relative"
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) toggle(false)
-      }}
-      onKeyDown={(e) => {
-        if (open && e.key === 'Escape') {
-          e.stopPropagation()
-          toggle(false)
-        }
-      }}
-    >
-      <button
-        className="picker"
-        onClick={() => (workspaces.length ? toggle(!open) : pick())}
-        title={workspace?.path}
+    <GlassDropdownMenu>
+      <GlassDropdownMenuTrigger
+        className="workspace-trigger"
+        aria-label={'Папка проекта: ' + name}
+        title={workspace?.path ?? name}
+        disabled={busy}
       >
         <FolderOpen />
-        <span className="truncate">{workspace?.name ?? 'Выбрать папку'}</span>
-        <ChevronDown className="ml-auto" />
-      </button>
-      {open && (
-        <div className="popup">
-          {workspace && (
-            <button
-              onClick={() => {
-                toggle(false)
-                void project()
-              }}
-            >
-              <FolderMinus />
-              Без папки
-            </button>
-          )}
-          {workspaces.map((w) => (
-            <button
-              key={w.id}
-              title={w.path}
-              onClick={() => {
-                toggle(false)
-                void project(w)
-              }}
-            >
-              <FolderOpen />
-              <span className="truncate">{w.name}</span>
-              {w.id === workspace?.id && <Check className="ml-auto" />}
-            </button>
-          ))}
-          <button
-            onClick={() => {
-              toggle(false)
-              void pick()
+        <span className="workspace-label">{name}</span>
+        <ChevronDown />
+      </GlassDropdownMenuTrigger>
+      <GlassDropdownMenuContent align="start" className="workspace-menu">
+        {workspaces.map((w) => (
+          <GlassDropdownMenuItem
+            key={w.id}
+            title={w.path}
+            onSelect={() => {
+              if (w.id !== workspace?.id) void project(w)
             }}
           >
-            <FolderPlus />
-            Открыть папку…
-          </button>
-        </div>
-      )}
-    </div>
+            <FolderOpen />
+            <span className="truncate">{w.name}</span>
+            {w.id === workspace?.id && <Check className="ml-auto" />}
+          </GlassDropdownMenuItem>
+        ))}
+        {workspace && (
+          <>
+            <GlassDropdownMenuSeparator />
+            <GlassDropdownMenuItem onSelect={() => void project()}>
+              <FolderMinus />
+              Без папки
+            </GlassDropdownMenuItem>
+          </>
+        )}
+        <GlassDropdownMenuSeparator />
+        <GlassDropdownMenuItem onSelect={() => void pick()}>
+          <FolderPlus />
+          Открыть папку…
+          <kbd className="ml-auto">Ctrl O</kbd>
+        </GlassDropdownMenuItem>
+      </GlassDropdownMenuContent>
+    </GlassDropdownMenu>
   )
 }

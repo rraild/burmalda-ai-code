@@ -1,7 +1,7 @@
-import { Box, Check, ChevronDown, Gauge, RotateCcw } from 'lucide-react'
 import type { Model } from '../lib/types'
-import { Popover } from './Popover'
 import { useSettings } from '../stores/settingsStore'
+import { GlassLens } from './liquid-glass/glass-lens'
+import { GlassSelect, type GlassSelectOption } from './liquid-glass/glass-select'
 
 export const modelName = (id: string) =>
   id.replace(/^gpt-/, 'GPT-').replace(/-([a-z])/g, (_, l: string) => ' ' + l.toUpperCase())
@@ -18,38 +18,22 @@ export function ModelPicker({
   disabled?: boolean
 }) {
   const current = models.find((m) => m.id === model)
+  const options: GlassSelectOption[] = models.map((m) => ({ value: m.id, label: m.name }))
+  if (!current) options.unshift({ value: model, label: modelName(model) })
   return (
-    <Popover
-      list
+    <GlassSelect
       label="Модель"
+      className="model-select"
+      value={model}
+      placeholder={current?.name ?? modelName(model)}
+      options={options}
+      search={models.length > 6 ? 'Поиск модели' : undefined}
+      empty="Модели не найдены"
       disabled={disabled}
-      className="model"
-      trigger={
-        <>
-          <Box />
-          <span className="truncate">{current?.name ?? modelName(model)}</span>
-          <ChevronDown />
-        </>
-      }
-    >
-      {(close) =>
-        models.map((m) => (
-          <button
-            role="option"
-            key={m.id}
-            title={m.id}
-            aria-selected={m.id === model}
-            onClick={() => {
-              select(m.id)
-              close()
-            }}
-          >
-            <span className="truncate">{m.name}</span>
-            {m.id === model && <Check className="ml-auto" />}
-          </button>
-        ))
-      }
-    </Popover>
+      onValueChange={(next) => {
+        if (next) select(next)
+      }}
+    />
   )
 }
 
@@ -64,6 +48,19 @@ const levels: Record<string, string> = {
   ultra: 'Ультра',
   persistent: 'Предельная',
 }
+const short: Record<string, string> = {
+  none: 'Без',
+  minimal: 'Миним.',
+  low: 'Низкая',
+  medium: 'Средняя',
+  high: 'Высокая',
+  xhigh: 'Оч. высокая',
+  max: 'Максимум',
+  ultra: 'Ультра',
+  persistent: 'Предел',
+}
+const fallbackNames = ['Низкая', 'Средняя', 'Высокая', 'Оч. высокая', 'Максимум']
+
 export function EffortPicker({
   model,
   value,
@@ -76,7 +73,7 @@ export function EffortPicker({
   disabled?: boolean
 }) {
   const item = useSettings((s) => s.models.find((m) => m.id === model))
-  const supported = item?.levels ?? ['low', 'medium', 'high', 'xhigh']
+  const supported = item?.levels.length ? item.levels : ['low', 'medium', 'high', 'xhigh']
   const rank = (s: string) => Object.keys(levels).indexOf(s)
   const closest = (choice: string) =>
     supported.reduce((a, b) =>
@@ -85,74 +82,75 @@ export function EffortPicker({
   const max = supported[supported.length - 1]
   const infinite = value === 'infinity'
   const level = infinite ? max : closest(value)
-  const steps = supported.slice(0, 5)
-  const index = infinite ? 4 : Math.min(4, supported.indexOf(level))
-  const caption = levels[level]
+  const steps: (string | undefined)[] = Array.from({ length: 5 }, (_, i) => supported[i])
+  // Keep a saved higher level visible even when the catalog changes.
+  if (!infinite && !steps.includes(level)) steps[4] = level
+  steps.push('infinity')
+  const index = steps.indexOf(infinite ? 'infinity' : level)
   return (
-    <Popover
+    <div
       className="effort"
-      label={'Мощность рассуждений: ' + caption}
-      disabled={disabled}
-      trigger={
-        <>
-          <Gauge />
-          <span>{infinite ? '∞' : caption}</span>
-        </>
-      }
+      role="radiogroup"
+      aria-label="Мощность рассуждений"
+      data-glass-host=""
+      onKeyDown={(e) => {
+        const buttons = Array.from(
+          e.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'),
+        )
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        const next = (
+          {
+            ArrowRight: at + 1,
+            ArrowDown: at + 1,
+            ArrowLeft: at - 1,
+            ArrowUp: at - 1,
+            Home: 0,
+            End: buttons.length - 1,
+          } as Record<string, number>
+        )[e.key]
+        if (next === undefined || !buttons.length) return
+        e.preventDefault()
+        const target = buttons[(next + buttons.length) % buttons.length]
+        target.focus()
+        target.click()
+      }}
     >
-      {() => (
-        <>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <strong>
-                {infinite ? '∞ · ' : ''}
-                {caption}
-              </strong>
-              <div className="text-xs text-[var(--muted)]">
-                {item?.name ?? modelName(model)} · {level}
-              </div>
-            </div>
-            <button title="Сбросить до средней" onClick={() => select('medium')}>
-              <RotateCcw />
-              Сбросить
-            </button>
-          </div>
-          <div className="scale">
-            <div className="track">
-              <div className="fill" style={{ width: index * 25 + '%' }} />
-              {[0, 1, 2, 3, 4].map((i) => (
-                <i
-                  key={i}
-                  title={steps[i] ? levels[steps[i]] : 'Не поддерживается'}
-                  className={i <= index ? 'lit' : steps[i] ? '' : 'unavailable'}
-                />
-              ))}
-              <b style={{ left: index * 25 + '%' }} />
-              <input
-                type="range"
-                aria-label="Уровень рассуждений"
-                aria-valuetext={caption}
-                min={0}
-                max={steps.length - 1}
-                value={Math.min(index, steps.length - 1)}
-                style={{ width: `calc(${(steps.length - 1) * 25}% + 16px)` }}
-                onPointerDown={() => {
-                  if (infinite) select(steps[steps.length - 1])
-                }}
-                onChange={(e) => select(steps[e.target.valueAsNumber])}
+      <GlassLens value={index >= 0 ? index : null} disabled={disabled} surface="liquid" />
+      {steps.map((step, i) => {
+        const caption = !step
+          ? 'Не поддерживается'
+          : step === 'infinity'
+            ? `Максимум модели · ${levels[max] ?? max}`
+            : `${levels[step] ?? step} · ${step}`
+        const label = !step
+          ? fallbackNames[i]
+          : step === 'infinity'
+            ? '∞'
+            : (short[step] ?? step)
+        return (
+          <button
+            type="button"
+            key={i}
+            role="radio"
+            aria-checked={index === i}
+            aria-label={caption}
+            title={caption}
+            tabIndex={index === i ? 0 : -1}
+            disabled={disabled || !step}
+            className="effort-pill"
+            onClick={() => step && select(step)}
+          >
+            {index === i && (
+              <span
+                aria-hidden
+                data-glass-highlight
+                className="effort-highlight absolute inset-0 rounded-full"
               />
-            </div>
-            <button
-              className="infinite"
-              title={'Максимум модели: ' + max}
-              aria-pressed={infinite}
-              onClick={() => select(infinite ? 'medium' : 'infinity')}
-            >
-              ∞
-            </button>
-          </div>
-        </>
-      )}
-    </Popover>
+            )}
+            <span className="relative z-20">{label}</span>
+          </button>
+        )
+      })}
+    </div>
   )
 }
