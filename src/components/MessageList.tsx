@@ -20,11 +20,15 @@ export function MessageList({ id, children }: { id: string; children: ReactNode 
       }}
     >
       {messages.length ? (
-        <div className="column">
+        <div className="column" aria-busy={!!run || !!pending}>
           {messages.map((message) => (
             <MessageItem key={message.id} message={message} />
           ))}
-          {(run || pending) && <div className="progress">Работаю…</div>}
+          {(run || pending) && (
+            <div role="status" className="progress">
+              Работаю…
+            </div>
+          )}
         </div>
       ) : (
         children

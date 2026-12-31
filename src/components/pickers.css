@@ -6,11 +6,13 @@
   width: 336px;
 }
 .access-panel button {
+  white-space: normal;
   align-items: flex-start;
   gap: 12px;
   font-weight: 650;
 }
 .access-panel button span {
+  min-width: 0;
   flex: 1;
 }
 .access-panel small {

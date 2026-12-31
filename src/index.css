@@ -1012,9 +1012,3 @@ select option {
     height: 51px;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  * {
-    animation: none !important;
-    transition: none !important;
-  }
-}
