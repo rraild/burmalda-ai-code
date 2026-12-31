@@ -5,6 +5,7 @@ import { AccessPicker, Approval } from './AccessPicker'
 import { useLayoutEffect, useRef } from 'react'
 import { blank, cancel, useChat } from '../stores/chatStore'
 import { ModelPicker, EffortPicker } from './ModelPicker'
+import { QueuePanel } from './QueuePanel'
 import { useSessions } from '../stores/sessionStore'
 import type { Model } from '../lib/types'
 import { call } from '../lib/ipc'
@@ -32,7 +33,7 @@ export function Composer({
   const ref = useRef<HTMLTextAreaElement>(null)
   const set = (draft: string) => useChat.getState().patch(id, { draft })
   const send = () => {
-    if (!disabled && !active) void useChat.getState().send(id, draft, model)
+    if (!disabled && !active && draft.trim()) void useChat.getState().send(id, draft, model)
   }
   useLayoutEffect(() => {
     const box = ref.current!
@@ -45,6 +46,7 @@ export function Composer({
   return (
     <div className="composer-wrap">
       {approval && <Approval key={approval.requestId} event={approval} />}
+      <QueuePanel id={id} disabled={disabled} />
       <div className="composer column">
         <textarea
           ref={ref}
@@ -77,7 +79,7 @@ export function Composer({
           />
           <button
             className={'icon mic ml-auto ' + (recording ? 'live' : '')}
-            disabled={!active && (disabled || pending || !!run)}
+            disabled={!active && disabled}
             aria-pressed={active}
             title={
               recording
@@ -90,20 +92,25 @@ export function Composer({
           >
             {recording ? <Check /> : active ? <X /> : <Mic />}
           </button>
-          {run ? (
-            <button className="send" onClick={() => cancel(run)} title="Остановить (Esc)">
+          {run && (
+            <button
+              className="stop"
+              onClick={() => cancel(run)}
+              title="Остановить (Esc)"
+              aria-label="Остановить генерацию"
+            >
               <Square fill="currentColor" />
             </button>
-          ) : (
-            <button
-              className="send"
-              title="Отправить (Enter)"
-              onClick={send}
-              disabled={disabled || !draft.trim() || pending || active}
-            >
-              <ArrowUp />
-            </button>
           )}
+          <button
+            className="send"
+            title={run || pending ? 'В очередь (Enter)' : 'Отправить (Enter)'}
+            aria-label={run || pending ? 'Поставить сообщение в очередь' : 'Отправить сообщение'}
+            onClick={send}
+            disabled={disabled || !draft.trim() || active}
+          >
+            <ArrowUp />
+          </button>
         </div>
       </div>
     </div>

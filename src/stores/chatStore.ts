@@ -4,13 +4,14 @@ import type { AgentEvent, Message, Part } from '../lib/types'
 
 type Chat = {
   messages: Message[]
+  queue: Message[]
   run?: string
   draft: string
   tokens?: number
   pending?: boolean
   approval?: AgentEvent
 }
-export const blank: Chat = { messages: [], draft: '' }
+export const blank: Chat = { messages: [], queue: [], draft: '' }
 interface Chats {
   chats: Record<string, Chat>
   notice: string
@@ -18,10 +19,13 @@ interface Chats {
   patch: (id: string, data: Partial<Chat>) => void
   event: (e: AgentEvent) => void
   send: (id: string, text: string, model: string) => Promise<void>
+  queueSend: (id: string, messageId: string) => Promise<void>
+  queueDelete: (id: string, messageId: string) => Promise<void>
+  queueEdit: (id: string, messageId: string, text: string) => Promise<boolean>
 }
 let timer: number
 function message(role: Message['role'], parts: Part[]): Message {
-  return { role, parts, id: crypto.randomUUID(), createdAt: Date.now() / 1000 }
+  return { role, parts, id: crypto.randomUUID(), createdAt: Date.now() / 1000, status: 'sent' }
 }
 export const useChat = create<Chats>((set, get) => ({
   chats: {},
@@ -35,21 +39,93 @@ export const useChat = create<Chats>((set, get) => ({
     set((s) => ({ chats: { ...s.chats, [id]: { ...(s.chats[id] ?? blank), ...data } } })),
   async send(id, text, model) {
     const chat = get().chats[id] ?? blank
-    if (chat.run || chat.pending || !text.trim()) return
+    if (!text.trim()) return
+    const messageId = crypto.randomUUID()
+    const user: Message = {
+      ...message('user', [{ type: 'text', text }]),
+      id: messageId,
+    }
+    const queue = chat.queue ?? []
+    if (chat.run || chat.pending || queue.length) {
+      get().patch(id, { draft: '', queue: [...queue, { ...user, status: 'queued' }] })
+      try {
+        await call('send_message', { sessionId: id, messageId, text, model })
+      } catch (e) {
+        const current = get().chats[id] ?? blank
+        get().patch(id, {
+          queue: (current.queue ?? []).filter((m) => m.id !== messageId),
+          draft: current.draft || text,
+        })
+        get().notify(e)
+      }
+      return
+    }
+    const assistant = { ...message('assistant', []), model }
     get().patch(id, {
       pending: true,
       draft: '',
-      messages: [
-        ...chat.messages,
-        message('user', [{ type: 'text', text }]),
-        { ...message('assistant', []), model },
-      ],
+      messages: [...chat.messages, user, assistant],
     })
     try {
-      await call('send_message', { sessionId: id, text, model })
+      const result = await call<{ status?: string }>('send_message', {
+        sessionId: id,
+        messageId,
+        text,
+        model,
+      })
+      if (result?.status === 'queued') {
+        const current = get().chats[id] ?? blank
+        get().patch(id, {
+          pending: false,
+          messages: current.messages.filter((m) => m.id !== messageId && m.id !== assistant.id),
+          queue: [...(current.queue ?? []), { ...user, status: 'queued' }],
+        })
+      }
     } catch (e) {
-      get().patch(id, { pending: false, draft: text, messages: chat.messages })
+      const current = get().chats[id] ?? blank
+      get().patch(id, {
+        pending: false,
+        draft: current.draft || text,
+        messages: current.messages.filter((m) => m.id !== messageId && m.id !== assistant.id),
+      })
       get().notify(e)
+    }
+  },
+  async queueSend(id, messageId) {
+    try {
+      await call('queue_send', { sessionId: id, messageId })
+    } catch (e) {
+      get().notify(e)
+    }
+  },
+  async queueDelete(id, messageId) {
+    try {
+      await call('queue_delete', { sessionId: id, messageId })
+      const chat = get().chats[id]
+      if (chat) get().patch(id, { queue: (chat.queue ?? []).filter((m) => m.id !== messageId) })
+    } catch (e) {
+      get().notify(e)
+    }
+  },
+  async queueEdit(id, messageId, text) {
+    try {
+      await call('queue_edit', { sessionId: id, messageId, text })
+      const chat = get().chats[id]
+      if (chat)
+        get().patch(id, {
+          queue: (chat.queue ?? []).map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  parts: m.parts.map((p) => (p.type === 'text' ? { ...p, text } : p)),
+                }
+              : m,
+          ),
+        })
+      return true
+    } catch (e) {
+      get().notify(e)
+      return false
     }
   },
   event(e) {
@@ -57,7 +133,32 @@ export const useChat = create<Chats>((set, get) => ({
       chat = get().chats[id]
     if (!chat) return
     const update = (data: Partial<Chat>) => get().patch(id, data)
-    if (e.type === 'run_started') return update({ run: e.runId, pending: false })
+    if (e.type === 'run_started') {
+      let messages = chat.messages
+      let queue = chat.queue ?? []
+      if (e.messageId) {
+        const queued = queue.find((m) => m.id === e.messageId)
+        if (queued) {
+          queue = queue.filter((m) => m.id !== queued.id)
+          messages = [
+            ...messages,
+            { ...queued, status: 'sent' },
+            { ...message('assistant', []), model: e.model },
+          ]
+        } else {
+          const index = messages.findIndex((m) => m.id === e.messageId)
+          const next = index >= 0 ? messages[index + 1] : undefined
+          if (index >= 0 && (!next || next.role !== 'assistant')) {
+            messages = [
+              ...messages.slice(0, index + 1),
+              { ...message('assistant', []), model: e.model },
+              ...messages.slice(index + 1),
+            ]
+          }
+        }
+      }
+      return update({ run: e.runId, pending: false, queue, messages })
+    }
     if (chat.run !== e.runId) return
     if (e.type === 'approval') return update({ approval: e })
     if (e.type === 'usage') return update({ tokens: e.usage?.total_tokens })
