@@ -22,7 +22,7 @@ struct Backend {
     runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     db: db::Db,
     client: reqwest::Client,
-    login: Mutex<Option<CancellationToken>>,
+    login: Mutex<Option<auth::oauth::Pending>>,
     refresh: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -65,6 +65,7 @@ pub fn run() {
             accounts_set_enabled,
             accounts_relogin,
             cancel_oauth,
+            reopen_oauth,
             models,
             sessions_model,
             open_link,
