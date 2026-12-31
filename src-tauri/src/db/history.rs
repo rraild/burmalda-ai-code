@@ -1,13 +1,17 @@
 use super::{Db, id, now};
 use crate::{
     agent::runner,
+    attachments,
     error::{Result, err},
     llm::{catalog, types},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase", default)]
@@ -250,15 +254,23 @@ impl Db {
             |r| r.get(0),
         )?;
         if seq == 0 && role == "user" {
-            let title = parts[0]["text"]
-                .as_str()
-                .unwrap_or_default()
+            let title: String = parts
+                .iter()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
                 .chars()
                 .take(48)
-                .collect::<String>();
+                .collect();
+            let title = if title.is_empty() && parts.iter().any(|p| p["type"] == "image") {
+                "Изображение".to_owned()
+            } else {
+                title
+            };
             tx.execute(
                 "UPDATE sessions SET title=? WHERE id=? AND title='Новый чат'",
                 params![title, session],
@@ -277,6 +289,32 @@ impl Db {
                 "INSERT INTO parts VALUES(?,?,?,?,?)",
                 params![id(), key, idx, v["type"].as_str(), v.to_string()],
             )?;
+            if v["type"] == "image" {
+                let aid = v["attachmentId"]
+                    .as_str()
+                    .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+                    .ok_or_else(|| err("Некорректное вложение"))?;
+                let media_type = v["mediaType"].as_str().unwrap_or_default();
+                let ext = attachments::extension(media_type)
+                    .ok_or_else(|| err("Неподдерживаемый формат изображения"))?;
+                let file = format!("{aid}.{ext}");
+                tx.execute(
+                    "INSERT INTO attachments(id,message_id,file,name,media_type,width,height,size,created_at)
+                     VALUES(?,?,?,?,?,?,?,?,?)",
+                    params![
+                        aid,
+                        key,
+                        file,
+                        v["name"].as_str().unwrap_or("image"),
+                        media_type,
+                        v["width"].as_u64().unwrap_or(0) as i64,
+                        v["height"].as_u64().unwrap_or(0) as i64,
+                        v["size"].as_u64().unwrap_or(0) as i64,
+                        now(),
+                    ],
+                )
+                .map_err(|_| err("Вложение уже прикреплено к другому сообщению"))?;
+            }
         }
         tx.commit()?;
         Ok(key.to_owned())
@@ -346,18 +384,66 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some((part_id, data)) = part else {
+        let exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM messages WHERE id=? AND session_id=? AND status='queued'",
+                params![message, session],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !exists {
             return Ok(false);
-        };
-        let mut value: Value =
-            serde_json::from_str(&data).unwrap_or_else(|_| json!({"type":"text"}));
-        value["text"] = json!(text);
-        tx.execute(
-            "UPDATE parts SET data=? WHERE id=?",
-            params![value.to_string(), part_id],
-        )?;
+        }
+        match part {
+            Some((part_id, data)) => {
+                let mut value: Value =
+                    serde_json::from_str(&data).unwrap_or_else(|_| json!({"type":"text"}));
+                value["text"] = json!(text);
+                tx.execute(
+                    "UPDATE parts SET data=? WHERE id=?",
+                    params![value.to_string(), part_id],
+                )?;
+            }
+            None => {
+                let next: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(seq),-1)+1 FROM parts WHERE message_id=?",
+                    [message],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO parts VALUES(?,?,?,'text',?)",
+                    params![
+                        id(),
+                        message,
+                        next,
+                        json!({"type":"text","text":text}).to_string()
+                    ],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(true)
+    }
+    pub fn attachment_files(&self) -> Result<HashSet<String>> {
+        let db = self.conn()?;
+        let mut q = db.prepare("SELECT file FROM attachments")?;
+        Ok(q.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?)
+    }
+    pub fn files_for_message(&self, message: &str) -> Result<Vec<String>> {
+        let db = self.conn()?;
+        let mut q = db.prepare("SELECT file FROM attachments WHERE message_id=?")?;
+        Ok(q.query_map([message], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    pub fn files_for_session(&self, session: &str) -> Result<Vec<String>> {
+        let db = self.conn()?;
+        let mut q = db.prepare(
+            "SELECT a.file FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.session_id=?",
+        )?;
+        Ok(q.query_map([session], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
     pub fn result(&self, message: &str, index: usize, part: &Value) -> Result<()> {
         self.conn()?.execute(
@@ -395,14 +481,16 @@ impl Db {
         self.read(session, false)
     }
     // Queued messages are not part of the model context until they are sent.
-    pub fn input(&self, session: &str) -> Result<Vec<Value>> {
+    pub fn input(&self, session: &str, store: &attachments::Store) -> Result<Vec<Value>> {
         let mut items = vec![];
         for m in self.read(session, true)? {
             if m.status == "queued" {
                 continue;
             }
             if m.role == "user" {
-                items.push(types::user_input(&m.parts))
+                items.push(types::user_input(&m.parts, |id| {
+                    store.read_data_url(id).ok()
+                }))
             } else {
                 runner::replay(&mut items, &m.parts)
             }
@@ -414,6 +502,9 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_store() -> attachments::Store {
+        attachments::Store::new(PathBuf::new())
+    }
     #[test]
     fn migrate_workspace_keeps_history_and_foreign_keys() {
         let d = tempfile::tempdir().unwrap();
@@ -514,7 +605,7 @@ mod tests {
         db.ensure_default_workspace(&d.path().join("def")).unwrap();
         let messages = db.messages("s").unwrap();
         assert_eq!(messages[0].status, "sent");
-        assert_eq!(db.input("s").unwrap().len(), 1);
+        assert_eq!(db.input("s", &test_store()).unwrap().len(), 1);
         let id = db.create(None).unwrap();
         db.append_message(
             "m2",
@@ -568,7 +659,8 @@ mod tests {
             queued.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
             ["q1", "q2"]
         );
-        let context = serde_json::to_string(&db.input(&s).unwrap()).unwrap();
+        let store = test_store();
+        let context = serde_json::to_string(&db.input(&s, &store).unwrap()).unwrap();
         assert!(context.contains("first"));
         assert!(context.contains("reply"));
         assert!(!context.contains("second"));
@@ -586,7 +678,7 @@ mod tests {
         assert!(!db.mark_sent(&s, "q1").unwrap());
         let order: Vec<String> = db.messages(&s).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(order, ["u1", "q2", "q1"]);
-        let context = serde_json::to_string(&db.input(&s).unwrap()).unwrap();
+        let context = serde_json::to_string(&db.input(&s, &store).unwrap()).unwrap();
         assert!(context.contains("second edited"));
         assert!(!context.contains("third"));
         assert!(db.delete_queued(&s, "q2").unwrap());
@@ -624,7 +716,7 @@ mod tests {
         .unwrap();
         drop(db);
         let db = open();
-        let input = db.input(&s).unwrap();
+        let input = db.input(&s, &test_store()).unwrap();
         assert_eq!(input[1], raw);
         let messages = db.messages(&s).unwrap();
         assert_eq!(messages[0].model.as_deref(), Some(types::MODELS[0]));
@@ -639,5 +731,91 @@ mod tests {
                 .contains("opaque")
         );
         assert_eq!(db.sessions().unwrap()[0]["title"], "Пример");
+    }
+    #[test]
+    fn images_are_bound_to_messages_and_replayed_to_the_model() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let (w, _) = db.ensure_default_workspace(&d.path().join("def")).unwrap();
+        let s = db.create(Some(&w)).unwrap();
+        let store = attachments::Store::new(d.path().join("attachments"));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 4))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let image_part = |store: &attachments::Store, name: &str| {
+            let image = store.add(name, &png).unwrap();
+            json!({
+                "type": "image",
+                "attachmentId": image.id,
+                "name": image.name,
+                "mediaType": image.media_type,
+                "width": image.width,
+                "height": image.height,
+                "size": image.size
+            })
+        };
+        let first = image_part(&store, "photo.png");
+        db.append_message(
+            "img-1",
+            &s,
+            "user",
+            std::slice::from_ref(&first),
+            "gpt-5.5",
+            "sent",
+        )
+        .unwrap();
+        // The first message with only an image gets a meaningful session title.
+        assert_eq!(db.sessions().unwrap()[0]["title"], "Изображение");
+        let files = db.attachment_files().unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files.contains(&format!("{}.png", first["attachmentId"].as_str().unwrap())));
+        assert_eq!(db.files_for_message("img-1").unwrap().len(), 1);
+        assert_eq!(db.files_for_session(&s).unwrap().len(), 1);
+        let input = db.input(&s, &store).unwrap();
+        assert_eq!(input[0]["content"][0]["type"], "input_image");
+        assert!(
+            input[0]["content"][0]["image_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        // A queued image-only message can receive a caption through edit_queued.
+        let second = image_part(&store, "queued.png");
+        db.append_message(
+            "img-q",
+            &s,
+            "user",
+            std::slice::from_ref(&second),
+            "gpt-5.5",
+            "queued",
+        )
+        .unwrap();
+        assert!(db.edit_queued(&s, "img-q", "подпись").unwrap());
+        let queued = db.queued(&s).unwrap();
+        assert_eq!(queued[0].parts.len(), 2);
+        assert_eq!(queued[0].parts[1]["text"], "подпись");
+        // Reusing the same attachment id for another message is rejected.
+        let duplicate = db.append_message(
+            "img-2",
+            &s,
+            "user",
+            std::slice::from_ref(&first),
+            "gpt-5.5",
+            "queued",
+        );
+        assert!(duplicate.is_err());
+        assert!(db.queued(&s).unwrap().len() == 1);
+        // Removing the message removes its attachment binding.
+        assert!(db.delete_queued(&s, "img-q").unwrap());
+        let files = db.attachment_files().unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files.contains(&format!("{}.png", first["attachmentId"].as_str().unwrap())));
+        assert!(!files.contains(&format!("{}.png", second["attachmentId"].as_str().unwrap())));
+        db.conn()
+            .unwrap()
+            .execute("DELETE FROM messages WHERE id='img-1'", [])
+            .unwrap();
+        assert!(db.attachment_files().unwrap().is_empty());
     }
 }

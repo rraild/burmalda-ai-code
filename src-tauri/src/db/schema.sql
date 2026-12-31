@@ -17,4 +17,11 @@ CREATE TABLE IF NOT EXISTS parts(
   id TEXT PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(message_id,seq)
 );
+CREATE TABLE IF NOT EXISTS attachments(
+  id TEXT PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  file TEXT NOT NULL, name TEXT NOT NULL, media_type TEXT NOT NULL,
+  width INTEGER NOT NULL, height INTEGER NOT NULL, size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS by_message_attachments ON attachments(message_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);

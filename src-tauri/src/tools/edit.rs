@@ -77,7 +77,7 @@ pub fn change(
     Ok(Output {
         output: format!("Записано {} байт (+{add} −{del})", next.len()),
         diff: Some(super::clip(&unified)),
-        error: false,
+        ..Default::default()
     })
 }
 
