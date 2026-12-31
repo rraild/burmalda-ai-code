@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { Settings2, Users, X, Mic } from 'lucide-react'
 import { useSettings } from '../stores/settingsStore'
 import { AccountsTab } from './AccountsTab'
+import { ModelPicker, EffortPicker } from './ModelPicker'
 import { useChat } from '../stores/chatStore'
 import type { Settings } from '../lib/types'
 
@@ -21,14 +22,18 @@ function General() {
           <option value="system">Системная</option>
         </select>
       </label>
-      <label>
+      <div className="setting">
         Модель новых чатов
-        <select value={value.model} onChange={(e) => save({ model: e.target.value })}>
-          {models.map((m) => (
-            <option key={m}>{m}</option>
-          ))}
-        </select>
-      </label>
+        <ModelPicker models={models} model={value.model} select={(model) => save({ model })} />
+      </div>
+      <div className="setting">
+        Мощность рассуждений
+        <EffortPicker
+          model={value.model}
+          value={value.effort}
+          select={(effort) => save({ effort })}
+        />
+      </div>
       <label>
         Подтверждать команды терминала
         <input

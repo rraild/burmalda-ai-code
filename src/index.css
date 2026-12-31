@@ -307,13 +307,6 @@ textarea::placeholder {
 .model:focus-within {
   background: var(--raised);
 }
-.model select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
 .author {
   margin-bottom: 10px;
 }

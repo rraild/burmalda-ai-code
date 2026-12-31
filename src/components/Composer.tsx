@@ -3,7 +3,9 @@ import { microphone, useVoice } from '../stores/voiceStore'
 import { VoicePreview } from './VoicePreview'
 import { useLayoutEffect, useRef } from 'react'
 import { blank, cancel, useChat } from '../stores/chatStore'
-import { ModelPicker } from './ModelPicker'
+import { ModelPicker, EffortPicker } from './ModelPicker'
+import { useSessions } from '../stores/sessionStore'
+import type { Model } from '../lib/types'
 import { call } from '../lib/ipc'
 import { notify } from '../stores/chatStore'
 
@@ -17,9 +19,10 @@ export function Composer({
   id: string
   disabled: boolean
   model: string
-  models: string[]
-  select: (s: string) => void
+  models: Model[]
+  select: (s: string, effort?: string) => void
 }) {
+  const effort = useSessions((s) => s.effort)
   const { draft, run, pending, approval } = useChat((s) => s.chats[id] ?? blank)
   const phase = useVoice((s) => s.state),
     active = phase !== 'idle',
@@ -72,6 +75,7 @@ export function Composer({
         <VoicePreview />
         <div className="flex items-center gap-2">
           <ModelPicker {...{ model, models, select }} />
+          <EffortPicker model={model} value={effort} select={(v) => select(model, v)} />
           <button
             className={'icon mic ml-auto ' + (recording ? 'live' : '')}
             disabled={!active && (disabled || pending || !!run)}
