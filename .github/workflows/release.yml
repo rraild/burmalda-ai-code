@@ -1,0 +1,90 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a verified tag on the current main commit
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "v$version"
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or (Get-Content package.json -Raw | ConvertFrom-Json).version -ne $version) { throw 'Check package versions' }
+          if ($env:GITHUB_REF -ne "refs/tags/$tag" -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Unexpected ref' }
+          $head = git rev-parse HEAD
+          if ((git rev-parse origin/main) -ne $head -or (git rev-parse "refs/tags/$tag^{commit}") -ne $head) { throw 'Expected a tag at the tip of main' }
+          $object = git rev-parse "refs/tags/$tag"
+          $signed = gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$object" | ConvertFrom-Json
+          if (!$signed.verification.verified -or $signed.tag -ne $tag -or $signed.object.sha -ne $head) { throw 'Expected a verified annotated tag' }
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --slurp | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Could not check existing releases' }
+          foreach ($page in $releases) {
+            if ($page | Where-Object { $_.tag_name -eq $tag -and !$_.draft }) { throw 'Already published' }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          'notes<<END_RELEASE_NOTES' >> $env:GITHUB_OUTPUT
+          Get-Content "releases/$tag.md" >> $env:GITHUB_OUTPUT
+          'END_RELEASE_NOTES' >> $env:GITHUB_OUTPUT
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - uses: tauri-apps/tauri-action@v0
+        id: bundle
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Burmalda AI Code v__VERSION__
+          releaseBody: ${{ steps.version.outputs.notes }}
+          releaseDraft: true
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+          tauriScript: pnpm tauri
+      - name: Verify the installer and manifest
+        run: |
+          $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
+          cargo run --manifest-path src-tauri/Cargo.toml --locked --release --example verify_update -- $installer[0].FullName latest.json
+      - name: Match uploaded SHA-256 digests before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.bundle.outputs.releaseId }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $path = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
+          $release = gh api $path | ConvertFrom-Json
+          if (!$release.draft -or $release.tag_name -ne $env:TAG) { throw 'Unexpected release' }
+          $files = @(Get-Item 'latest.json', 'src-tauri/target/release/bundle/nsis/*-setup.exe', 'src-tauri/target/release/bundle/nsis/*-setup.exe.sig')
+          if ($files.Count -ne 3) { throw 'Missing release files' }
+          foreach ($file in $files) {
+            $asset = $release.assets | Where-Object name -eq ($file.Name -replace ' ', '.')
+            if ($asset.digest -ne "sha256:$((Get-FileHash $file.FullName).Hash)") { throw "Digest mismatch: $file" }
+          }
+          gh api --method PATCH $path -F draft=false -f make_latest=true --jq .html_url
