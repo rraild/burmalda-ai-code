@@ -1,4 +1,6 @@
 import { memo } from 'react'
+import { Box } from 'lucide-react'
+import { modelName } from './ModelPicker'
 import { ToolCard } from './ToolCard'
 import { Markdown } from '../lib/markdown'
 import type { Message } from '../lib/types'
@@ -7,9 +9,9 @@ export const MessageItem = memo(function MessageItem({ message: m }: { message: 
     return <div className="user">{m.parts.map((p) => ('text' in p ? p.text : '')).join('')}</div>
   return (
     <article>
-      <div className="author">
-        <img width={21} alt="" src="/brand.svg" />
-        Burmalda
+      <div className="author" title={m.model ?? undefined}>
+        <Box />
+        {m.model ? modelName(m.model) : 'OpenAI · модель не сохранена'}
       </div>
       {m.parts.map((p, i) => {
         switch (p.type) {

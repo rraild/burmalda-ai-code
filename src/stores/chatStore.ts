@@ -42,7 +42,7 @@ export const useChat = create<Chats>((set, get) => ({
       messages: [
         ...chat.messages,
         message('user', [{ type: 'text', text }]),
-        message('assistant', []),
+        { ...message('assistant', []), model },
       ],
     })
     try {

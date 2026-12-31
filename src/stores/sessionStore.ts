@@ -32,7 +32,8 @@ function merge(messages: Message[]) {
       else parts.push(p)
     }
     const prev = result.at(-1)
-    if (prev?.role === 'assistant' && m.role === 'assistant') prev.parts.push(...parts)
+    if (prev?.role === 'assistant' && m.role === 'assistant' && prev.model === m.model)
+      prev.parts.push(...parts)
     else result.push({ ...m, parts })
   }
   return result
