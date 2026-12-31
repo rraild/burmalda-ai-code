@@ -125,7 +125,7 @@ function Row({ row }: { row: Session }) {
 }
 export function Sidebar({ hide }: { hide: () => void }) {
   const { sessions, create } = useSessions(),
-    { accounts, login, busy } = useAccounts(),
+    { accounts, login } = useAccounts(),
     open = useSettings((s) => s.open)
   const active = accounts.find((a) => a.enabled && a.status === 'ok')
   return (
@@ -164,8 +164,7 @@ export function Sidebar({ hide }: { hide: () => void }) {
         >
           <span className="avatar">{active ? active.email[0].toUpperCase() : <UserRound />}</span>
           <span className="truncate">
-            {active?.email ??
-              (accounts.length ? 'Аккаунты' : busy ? 'Отменить вход' : 'Войти в ChatGPT')}
+            {active?.email ?? (accounts.length ? 'Аккаунты' : 'Войти в ChatGPT')}
           </span>
         </button>
       </footer>

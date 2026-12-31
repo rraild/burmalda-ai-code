@@ -3,6 +3,7 @@ import { desktop, subscribe } from './lib/ipc'
 import { Sidebar } from './components/Sidebar'
 import { ChatView } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
+import { OAuthDialog } from './components/OAuthDialog'
 import { cancel, notify, useChat } from './stores/chatStore'
 import { useAccounts } from './stores/accountStore'
 import { useSessions } from './stores/sessionStore'
@@ -97,6 +98,7 @@ export default function App() {
         </>
       )}
       <ChatView collapsed={!open} show={() => toggle(true)} />
+      <OAuthDialog />
       {tab ? (
         <SettingsModal />
       ) : (
