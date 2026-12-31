@@ -51,6 +51,20 @@ pub struct Options {
     pub effort: &'static str,
 }
 
+// System instructions for a chat turn, shared with manual `/compact` so the
+// model input matches the one built by the regular agent loop.
+pub(crate) fn developer_prompt(root: &Path, default_workspace: bool, options: &Options) -> String {
+    let mut developer = prompt::instructions(
+        root,
+        default_workspace,
+        &options.model.id,
+        &options.model.name,
+        options.access,
+    );
+    developer.push_str(&super::context::Context::load(root).prompt_section());
+    developer
+}
+
 // Browser tools ask inside the page session (new domain, file download) instead
 // of using the per-call approval dialog.
 pub fn is_browser(name: &str) -> bool {
@@ -68,15 +82,7 @@ pub async fn run(
     bounds: Vec<compact::Boundary>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let model = &options.model.id;
-    let mut developer = prompt::instructions(
-        root,
-        default_workspace,
-        model,
-        &options.model.name,
-        options.access,
-    );
-    developer.push_str(&super::context::Context::load(root).prompt_section());
+    let developer = developer_prompt(root, default_workspace, options);
     let schemas = tools::schemas();
     run_loop(
         state,
@@ -106,7 +112,7 @@ fn usage_tokens(usage: &Value) -> Option<usize> {
     (total > 0).then_some(total as usize)
 }
 
-fn context_event(
+pub(crate) fn context_event(
     e: &Events,
     tokens: usize,
     limit: usize,
@@ -154,10 +160,18 @@ async fn summarize_once(
     Ok(text.to_owned())
 }
 
+pub(crate) enum CompactOutcome {
+    // Nothing worth summarizing (too little history or no split point).
+    Skipped,
+    Compacted(usize),
+    // Summarization failed; the error was already reported through `context`.
+    Failed(String),
+}
+
 // Summarizes the old prefix of the model input and persists the split for
 // later turns. Returns the new estimated token count when compaction happened.
 #[allow(clippy::too_many_arguments)]
-async fn compact_now(
+pub(crate) async fn compact_now(
     state: &Backend,
     e: &Events,
     options: &Options,
@@ -167,15 +181,15 @@ async fn compact_now(
     limit: usize,
     child: bool,
     compacted: &mut bool,
-) -> Result<Option<usize>> {
+) -> Result<CompactOutcome> {
     let Some(k) = compact::choose_split(input, bounds, limit) else {
-        return Ok(None);
+        return Ok(CompactOutcome::Skipped);
     };
     let split = bounds[k].start;
     let entries = compact::transcript_entries(&input[1..split]);
     let chunks = compact::chunk_entries(&entries);
     if chunks.is_empty() {
-        return Ok(None);
+        return Ok(CompactOutcome::Skipped);
     }
     if !child {
         context_event(
@@ -196,6 +210,7 @@ async fn compact_now(
         Ok(summary) => summary,
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(error) => {
+            let reason = error.to_string();
             if !child {
                 context_event(
                     e,
@@ -203,10 +218,10 @@ async fn compact_now(
                     limit,
                     false,
                     *compacted,
-                    Some(&error.to_string()),
+                    Some(&reason),
                 );
             }
-            return Ok(None);
+            return Ok(CompactOutcome::Failed(reason));
         }
     };
     let upto = compact::apply(input, bounds, k, &summary);
@@ -222,7 +237,7 @@ async fn compact_now(
         }
         context_event(e, tokens, limit, false, *compacted, None);
     }
-    Ok(Some(tokens))
+    Ok(CompactOutcome::Compacted(tokens))
 }
 
 // Shared loop for the chat agent and child `task` agents. Child runs use their
@@ -283,8 +298,8 @@ pub(crate) async fn run_loop(
             )
             .await
             {
-                Ok(Some(tokens)) => context_tokens = tokens,
-                Ok(None) => {}
+                Ok(CompactOutcome::Compacted(tokens)) => context_tokens = tokens,
+                Ok(CompactOutcome::Skipped | CompactOutcome::Failed(_)) => {}
                 Err(error) => return Err(error),
             }
         }

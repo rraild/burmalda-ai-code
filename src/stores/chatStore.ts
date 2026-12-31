@@ -243,16 +243,20 @@ export const useChat = create<Chats>((set, get) => ({
       }
       return update({ run: e.runId, pending: false, queue, messages })
     }
+    // Manual `/compact` runs outside a chat turn (its run id is not stored on
+    // the chat), so accept context updates while idle, but still ignore events
+    // from another run while a reply is active.
+    if (e.type === 'context') {
+      if (chat.run && chat.run !== e.runId) return
+      if (e.context) update({ context: e.context })
+      return
+    }
     if (chat.run !== e.runId) return
     if (e.type === 'approval') return update({ approval: e })
     if (e.type === 'question') return update({ question: e })
     if (e.type === 'usage') {
       // A child agent's usage is not the parent answer's total.
       if (!e.taskId) update({ tokens: e.usage?.total_tokens })
-      return
-    }
-    if (e.type === 'context') {
-      if (e.context) update({ context: e.context })
       return
     }
     if (e.type === 'account_switch')

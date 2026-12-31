@@ -72,6 +72,20 @@ export interface Attachment {
   size: number
 }
 export type ImagePart = Omit<Attachment, 'id'> & { type: 'image'; attachmentId: string }
+export interface FilePart {
+  type: 'file'
+  path: string
+  content: string
+  truncated: boolean
+  size: number
+}
+export interface Command {
+  name: string
+  description: string
+  argumentHint: string
+  scope: 'global' | 'project'
+  body: string
+}
 export interface ImportResult {
   added: Attachment[]
   errors: string[]
@@ -128,6 +142,7 @@ export interface Tool {
 export type Part =
   | { type: 'text' | 'reasoning' | 'error'; text: string }
   | ImagePart
+  | FilePart
   | ({ type: 'tool_call' | 'tool_result' } & Tool)
 export interface Message {
   model?: string | null

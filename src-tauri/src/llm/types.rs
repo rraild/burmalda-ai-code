@@ -54,6 +54,10 @@ pub fn user_input(parts: &[Value], mut image_url: impl FnMut(&str) -> Option<Str
                     }
                 }
             }
+            Some("file") => content.push(json!({
+                "type": "input_text",
+                "text": file_text(p),
+            })),
             _ => (),
         }
     }
@@ -61,6 +65,23 @@ pub fn user_input(parts: &[Value], mut image_url: impl FnMut(&str) -> Option<Str
         content.push(json!({"type":"input_text","text":""}));
     }
     json!({"type":"message","role":"user","content":content})
+}
+
+// Wraps a file mentioned with `@path` into the model input. The path and the
+// truncation flag are attributes so the model can tell a full file from a
+// clipped one and refer to the file in later tool calls.
+fn file_text(part: &Value) -> String {
+    let path = part["path"].as_str().unwrap_or_default();
+    let content = part["content"].as_str().unwrap_or_default();
+    let truncated = part["truncated"].as_bool().unwrap_or(false);
+    if truncated {
+        format!(
+            "<file path=\"{path}\" truncated=\"true\" size=\"{}\">\n{content}\n</file>\nФайл обрезан: показана только начальная часть. Прочитай файл инструментом read, если нужно продолжение.",
+            part["size"].as_u64().unwrap_or(0)
+        )
+    } else {
+        format!("<file path=\"{path}\">\n{content}\n</file>")
+    }
 }
 
 pub fn request(
@@ -152,5 +173,29 @@ mod tests {
         });
         assert_eq!(only["content"].as_array().unwrap().len(), 1);
         assert_eq!(only["content"][0]["type"], "input_image");
+    }
+    #[test]
+    fn user_input_maps_mentions_to_file_blocks() {
+        let parts = [
+            json!({"type":"text","text":"Посмотри @src/main.rs"}),
+            json!({"type":"file","path":"src/main.rs","content":"fn main() {}\n","truncated":false,"size":13}),
+            json!({"type":"file","path":"big.txt","content":"abc","truncated":true,"size":999}),
+            json!({"type":"unknown","text":"skip"}),
+        ];
+        let message = user_input(&parts, |_| None);
+        let content = message["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[1]["type"], "input_text");
+        let file = content[1]["text"].as_str().unwrap();
+        assert!(file.starts_with("<file path=\"src/main.rs\">"), "{file}");
+        assert!(file.contains("fn main() {}"), "{file}");
+        assert!(!file.contains("truncated"), "{file}");
+        let big = content[2]["text"].as_str().unwrap();
+        assert!(
+            big.starts_with("<file path=\"big.txt\" truncated=\"true\" size=\"999\">"),
+            "{big}"
+        );
+        assert!(big.contains("обрезан"), "{big}");
     }
 }
