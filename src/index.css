@@ -391,15 +391,42 @@ summary {
 .added {
   color: var(--good);
 }
-.approval {
-  padding: 14px 18px;
+dialog.approval {
+  width: min(540px, 92vw);
+  padding: 24px;
   background: var(--surface);
   border: 1px solid var(--stroke);
   border-radius: 14px;
-  margin-bottom: 10px;
+  margin: auto;
   overflow-wrap: anywhere;
 }
+.approval h3,
+.approval footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.approval h3 {
+  font-size: 17px;
+  font-weight: 700;
+}
+.approval footer {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.approval p {
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.approval p.warm {
+  color: var(--accent);
+}
 .approval pre {
+  background: var(--bg);
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 13px;
   margin: 10px 0;
   max-height: 22vh;
   overflow: auto;

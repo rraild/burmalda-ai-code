@@ -55,6 +55,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open],:popover-open')) return
       const sessions = useSessions.getState(),
         run = useChat.getState().chats[sessions.id]?.run,
         prefs = useSettings.getState()

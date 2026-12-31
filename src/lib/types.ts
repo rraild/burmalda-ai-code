@@ -18,7 +18,9 @@ export interface Model {
   name: string
   levels: string[]
 }
+export type Access = 'ask' | 'auto' | 'full'
 export interface Session {
+  access: Access
   effort: string
   id: string
   title: string
@@ -30,7 +32,7 @@ export interface Settings {
   effort: string
   theme: 'dark' | 'light' | 'system'
   model: string
-  confirmBash: boolean
+  access: Access
   voiceLanguage: 'ru' | 'en' | 'uk'
   voiceAuto: boolean
   voiceSend: boolean
@@ -56,6 +58,8 @@ export interface Message {
   createdAt: number
 }
 export interface AgentEvent extends Partial<Tool> {
+  requestId?: string
+  root?: string
   type:
     | 'run_started'
     | 'text_delta'

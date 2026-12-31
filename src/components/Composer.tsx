@@ -1,6 +1,7 @@
 import { ArrowUp, Square, Mic, Check, X } from 'lucide-react'
 import { microphone, useVoice } from '../stores/voiceStore'
 import { VoicePreview } from './VoicePreview'
+import { AccessPicker, Approval } from './AccessPicker'
 import { useLayoutEffect, useRef } from 'react'
 import { blank, cancel, useChat } from '../stores/chatStore'
 import { ModelPicker, EffortPicker } from './ModelPicker'
@@ -27,10 +28,7 @@ export function Composer({
   const phase = useVoice((s) => s.state),
     active = phase !== 'idle',
     recording = phase === 'recording'
-  const answer = (allow: boolean) => {
-    useChat.getState().patch(id, { approval: undefined })
-    void call('approve_command', { runId: run, allow }).catch(notify)
-  }
+  const access = useSessions((s) => s.sessions.find((row) => row.id === id)?.access ?? 'ask')
   const ref = useRef<HTMLTextAreaElement>(null)
   const set = (draft: string) => useChat.getState().patch(id, { draft })
   const send = () => {
@@ -46,16 +44,7 @@ export function Composer({
   }, [id, disabled, active])
   return (
     <div className="composer-wrap">
-      {approval && (
-        <div className="column approval">
-          <strong>Выполнить команду?</strong> · {String(approval.args?.path)}
-          <pre>{String(approval.args?.command)}</pre>
-          <button onClick={() => answer(false)}>Отклонить</button>
-          <button className="primary" onClick={() => answer(true)}>
-            Выполнить
-          </button>
-        </div>
-      )}
+      {approval && <Approval key={approval.requestId} event={approval} />}
       <div className="composer column">
         <textarea
           ref={ref}
@@ -76,6 +65,16 @@ export function Composer({
         <div className="flex items-center gap-2">
           <ModelPicker {...{ model, models, select }} />
           <EffortPicker model={model} value={effort} select={(v) => select(model, v)} />
+          <AccessPicker
+            key={id}
+            disabled={!!run || pending}
+            value={access}
+            select={(access) => {
+              void call('sessions_access', { sessionId: id, access })
+                .then(useSessions.getState().refresh)
+                .catch(notify)
+            }}
+          />
           <button
             className={'icon mic ml-auto ' + (recording ? 'live' : '')}
             disabled={!active && (disabled || pending || !!run)}
