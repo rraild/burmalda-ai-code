@@ -63,7 +63,7 @@ pub async fn run(
     root: &Path,
     default_workspace: bool,
     options: &Options,
-    mut input: Vec<Value>,
+    input: Vec<Value>,
     stop: &CancellationToken,
 ) -> Result<()> {
     let model = &options.model.id;
@@ -75,11 +75,45 @@ pub async fn run(
         options.access,
     );
     developer.push_str(&super::context::Context::load(root).prompt_section());
-    input.insert(0, types::message("developer", &developer));
     let schemas = tools::schemas();
+    run_loop(
+        state,
+        e,
+        root,
+        default_workspace,
+        options,
+        input,
+        stop,
+        developer,
+        schemas,
+        50,
+        false,
+    )
+    .await
+    .map(|_| ())
+}
+
+// Shared loop for the chat agent and child `task` agents. Child runs use their
+// own tool list and system prompt, and are never written to the chat history.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_loop(
+    state: &Backend,
+    e: &Events,
+    root: &Path,
+    default_workspace: bool,
+    options: &Options,
+    mut input: Vec<Value>,
+    stop: &CancellationToken,
+    developer: String,
+    schemas: Vec<Value>,
+    max_steps: usize,
+    child: bool,
+) -> Result<String> {
+    let model = &options.model.id;
+    input.insert(0, types::message("developer", &developer));
     let show_browser = state.db.settings().is_ok_and(|s| s.show_browser);
     let mut turn = crate::llm::codex::TurnState::default();
-    for _ in 0..50 {
+    for _ in 0..max_steps {
         let mut step = Step::default();
         let body = types::request(&e.session, model, options.effort, &input, &schemas);
         let outcome = tokio::select! {
@@ -87,6 +121,7 @@ pub async fn run(
             _=stop.cancelled()=>Err(Error::Cancelled),
             result=state.respond(e,&body,&mut step,&mut turn)=>result,
         };
+        let final_text = step.text.clone();
         let mut parts = vec![];
         if !step.reasoning.is_empty() {
             parts.push(json!({"type":"reasoning","text":step.reasoning}))
@@ -121,7 +156,12 @@ pub async fn run(
         }
         // Commit the raw turn and a paired result for every call before side effects.
         // Even an unexpected exit while a command runs leaves valid replay input.
-        let key = state.db.append(&e.session, "assistant", &parts, model)?;
+        // Child agents keep their transcript in memory only.
+        let key = if child {
+            None
+        } else {
+            Some(state.db.append(&e.session, "assistant", &parts, model)?)
+        };
         let called = !calls.is_empty();
         for (index, id, name, args) in calls {
             e.emit("tool_start", parts[index - 1].clone());
@@ -129,6 +169,10 @@ pub async fn run(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
+            } else if child && matches!(name, "task" | "question" | "todowrite" | "todoread") {
+                tools::Output::fail("Инструмент недоступен дочернему агенту")
+            } else if name == "task" {
+                super::task::run(state, e, root, default_workspace, options, &args, stop, id).await
             } else if name == "question" {
                 // Asking the user only reads their decision; it never needs a
                 // permission prompt and is handled before the access checks.
@@ -184,7 +228,9 @@ pub async fn run(
                 end["images"] = json!(result.images);
             }
             e.emit("tool_end", end.clone());
-            state.db.result(&key, index, &end)?;
+            if let Some(ref key) = key {
+                state.db.result(key, index, &end)?;
+            }
             parts[index] = end;
         }
         replay(&mut input, &parts);
@@ -193,10 +239,10 @@ pub async fn run(
             return Err(Error::Cancelled);
         }
         if !called {
-            return Ok(());
+            return Ok(final_text);
         }
     }
-    Err(err(
-        "Выполнено 50 шагов. Чтобы продолжить, отправьте новое сообщение.",
-    ))
+    Err(err(format!(
+        "Выполнено {max_steps} шагов. Чтобы продолжить, отправьте новое сообщение."
+    )))
 }

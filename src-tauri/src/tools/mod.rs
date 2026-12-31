@@ -116,6 +116,12 @@ pub fn schemas() -> Vec<Value> {
             &["questions"],
         ),
         tool(
+            "task",
+            "Delegate a self-contained subtask to a child agent with its own context and tools. The child cannot ask the user, spawn tasks or change the chat plan; it returns a concise summary. subagent_type=explore is read-only (read_file, list_dir, glob, grep, skill, webfetch); general has the full file, bash, webfetch, skill and browser tools.",
+            json!({"description":s,"prompt":s,"subagent_type":{"type":"string","enum":["general","explore"]}}),
+            &["description", "prompt"],
+        ),
+        tool(
             "read_file",
             "Read a UTF-8 file, with 1-based line numbers. Default limit: 2000. PNG, JPEG, WebP and GIF images are returned as image content.",
             json!({"path":s,"offset":n,"limit":n}),

@@ -59,8 +59,12 @@ impl Access {
     pub fn permits(self, root: &Path, name: &str, args: &Value) -> bool {
         // Meta tools never touch files or the network: skill reads bundled
         // instructions, todos only change this chat's plan, question asks the
-        // user for a decision. None of them needs a permission prompt.
-        if matches!(name, "skill" | "todoread" | "todowrite" | "question") {
+        // user for a decision. task delegates to a child agent whose own tool
+        // calls are checked individually. None of them needs a prompt here.
+        if matches!(
+            name,
+            "skill" | "todoread" | "todowrite" | "question" | "task"
+        ) {
             return true;
         }
         match self {
@@ -174,11 +178,14 @@ mod tests {
         assert!(Access::Full.permits(&root, "webfetch", &fetch));
         let todo = json!({"todos":[{"content":"a","status":"pending"}]});
         let question = json!({"questions":[{"question":"q","options":["a","b"]}]});
-        for name in ["skill", "todoread", "todowrite", "question"] {
+        let task = json!({"description":"a","prompt":"b"});
+        for name in ["skill", "todoread", "todowrite", "question", "task"] {
             let args = if name == "todowrite" {
                 &todo
             } else if name == "question" {
                 &question
+            } else if name == "task" {
+                &task
             } else {
                 &json!({"name":"review"})
             };

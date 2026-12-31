@@ -1,4 +1,5 @@
 import {
+  Bot,
   ChevronRight,
   FileText,
   FolderTree,
@@ -23,6 +24,7 @@ const labels: Record<string, string> = {
   todowrite: 'План: обновить',
   todoread: 'План: чтение',
   question: 'Вопрос пользователю',
+  task: 'Дочерняя задача',
   list_dir: 'Список файлов',
   bash: 'Терминал',
   grep: 'Поиск',
@@ -39,7 +41,7 @@ const labels: Record<string, string> = {
   browser_close: 'Браузер: закрыть',
   browser_eval: 'Браузер: JavaScript',
 }
-function summary(t: Tool): string {
+function summary(t: Pick<Tool, 'name' | 'args'>): string {
   const args = t.args ?? {}
   if (t.name === 'todowrite')
     return Array.isArray(args.todos) ? `задач: ${args.todos.length}` : '.'
@@ -48,6 +50,10 @@ function summary(t: Tool): string {
     if (!Array.isArray(args.questions)) return '.'
     const first = args.questions[0] as { question?: unknown } | undefined
     return String(first?.question ?? `вопросов: ${args.questions.length}`)
+  }
+  if (t.name === 'task') {
+    const kind = args.subagent_type === 'explore' ? ' · только чтение' : ''
+    return String(args.description ?? 'дочерний агент') + kind
   }
   return String(
     args.command ??
@@ -75,21 +81,27 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
       ? Globe
       : t.name === 'bash'
         ? Terminal
-        : t.name === 'read_file'
-          ? FileText
-          : t.name === 'list_dir'
-            ? FolderTree
-            : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
-              ? FilePenLine
-              : t.name === 'todowrite' || t.name === 'todoread'
-                ? ListTodo
-                : t.name === 'question'
-                  ? MessageCircleQuestion
-                  : Search
+        : t.name === 'task'
+          ? Bot
+          : t.name === 'read_file'
+            ? FileText
+            : t.name === 'list_dir'
+              ? FolderTree
+              : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
+                ? FilePenLine
+                : t.name === 'todowrite' || t.name === 'todoread'
+                  ? ListTodo
+                  : t.name === 'question'
+                    ? MessageCircleQuestion
+                    : Search
   return (
     <details
       className={'tool ' + (t.isError ? 'failed' : '')}
-      open={(t.running && t.name === 'bash') || t.isError || !!t.images?.length}
+      open={
+        (t.running && (t.name === 'bash' || t.name === 'task')) ||
+        t.isError ||
+        !!t.images?.length
+      }
     >
       <summary>
         <Symbol className={t.running ? 'animate-spin' : ''} />
@@ -98,6 +110,25 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
         <ChevronRight className="ml-auto" />
       </summary>
       {t.name === 'bash' && <pre className="command">$ {String(t.args?.command ?? '')}</pre>}
+      {t.name === 'task' && !!t.child?.length && (
+        <div className="child-progress" aria-label="Ход дочерней задачи">
+          {t.child.map((a, i) =>
+            a.kind === 'tool' ? (
+              <div key={i} className={'child-tool' + (a.isError ? ' failed' : '')}>
+                <span className="child-tool-title">
+                  {a.running && <LoaderCircle className="animate-spin" />}
+                  {labels[a.name] ?? a.name}
+                </span>
+                <code>{summary({ name: a.name, args: a.args })}</code>
+              </div>
+            ) : (
+              <p key={i} className={'child-' + a.kind}>
+                {a.text}
+              </p>
+            ),
+          )}
+        </div>
+      )}
       <pre
         ref={terminal}
         onScroll={({ currentTarget: a }) => {

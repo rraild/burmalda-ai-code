@@ -335,7 +335,12 @@ impl Approver {
                 let root = root.clone();
                 let stop = stop_for_ask.clone();
                 Box::pin(async move {
-                    let events = Events { app, session, run };
+                    let events = Events {
+                        app,
+                        session,
+                        run,
+                        task: None,
+                    };
                     let state = events.app.state::<crate::Backend>();
                     state.approve(&events, &root, &name, &args, &stop).await
                 })

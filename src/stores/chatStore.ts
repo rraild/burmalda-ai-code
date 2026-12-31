@@ -48,6 +48,10 @@ function mergeAttachments(files: Attachment[], current: Attachment[]): Attachmen
   const seen = new Set(files.map((f) => f.id))
   return [...files, ...current.filter((a) => !seen.has(a.id))]
 }
+function lastIndex<T>(items: T[], test: (item: T) => boolean): number {
+  for (let i = items.length - 1; i >= 0; i--) if (test(items[i])) return i
+  return -1
+}
 export const useChat = create<Chats>((set, get) => ({
   chats: {},
   notice: '',
@@ -233,7 +237,11 @@ export const useChat = create<Chats>((set, get) => ({
     if (chat.run !== e.runId) return
     if (e.type === 'approval') return update({ approval: e })
     if (e.type === 'question') return update({ question: e })
-    if (e.type === 'usage') return update({ tokens: e.usage?.total_tokens })
+    if (e.type === 'usage') {
+      // A child agent's usage is not the parent answer's total.
+      if (!e.taskId) update({ tokens: e.usage?.total_tokens })
+      return
+    }
     if (e.type === 'account_switch')
       return get().notify(`${e.reason} на ${e.fromEmail} — переключение на ${e.toEmail}`)
     const messages = chat.messages.slice(),
@@ -241,6 +249,45 @@ export const useChat = create<Chats>((set, get) => ({
     if (!last) return
     const parts = last.parts.slice(),
       p = parts.at(-1)
+    // Events from a child `task` run carry taskId (the parent tool callId) and
+    // feed the nested progress of that tool card instead of the chat message.
+    if (e.taskId) {
+      const index = lastIndex(parts, (x) => x.type === 'tool_call' && x.callId === e.taskId)
+      const tool = index >= 0 ? parts[index] : undefined
+      if (tool?.type !== 'tool_call') return
+      const child = (tool.child ?? []).slice()
+      if (e.type === 'text_delta' || e.type === 'reasoning_delta') {
+        const kind = e.type === 'text_delta' ? 'text' : 'reasoning'
+        const tail = child.at(-1)
+        if (tail?.kind === kind) {
+          child[child.length - 1] = { kind, text: tail.text + (e.delta ?? '') }
+        } else {
+          child.push({ kind, text: e.delta ?? '' })
+        }
+      } else if (e.type === 'tool_start') {
+        child.push({
+          kind: 'tool',
+          callId: e.callId ?? '',
+          name: e.name ?? '',
+          args: e.args ?? {},
+          running: true,
+        })
+      } else if (e.type === 'tool_output' || e.type === 'tool_end') {
+        const at = lastIndex(child, (x) => x.kind === 'tool' && x.callId === e.callId)
+        const item = at >= 0 ? child[at] : undefined
+        if (item?.kind !== 'tool') return
+        child[at] =
+          e.type === 'tool_output'
+            ? { ...item, output: (item.output ?? '') + (e.chunk ?? '') }
+            : { ...item, running: false, output: e.output, isError: e.isError }
+      } else {
+        return
+      }
+      parts[index] = { ...tool, child }
+      messages[messages.length - 1] = { ...last, parts }
+      update({ messages })
+      return
+    }
     switch (e.type) {
       case 'text_delta':
       case 'reasoning_delta': {
