@@ -46,6 +46,22 @@ pub struct Message {
     parts: Vec<Value>,
 }
 
+fn workspace_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "name": r.get::<_, String>(1)?,
+        "path": r.get::<_, String>(2)?,
+        "isDefault": r.get::<_, bool>(3)?
+    }))
+}
+fn workspace_row(db: &rusqlite::Connection, key: &str) -> Result<Value> {
+    Ok(db.query_row(
+        "SELECT id,name,path,is_default FROM workspaces WHERE id=?",
+        [key],
+        workspace_json,
+    )?)
+}
+
 impl Db {
     pub fn settings(&self) -> Result<Settings> {
         let s: Option<String> = self
@@ -82,26 +98,85 @@ impl Db {
             .ok_or_else(|| err("Путь должен быть в UTF-8"))?;
         let name = root.file_name().and_then(|s| s.to_str()).unwrap_or(path);
         let db = self.conn()?;
-        let key:String=db.query_row("INSERT INTO workspaces VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id",params![id(),name,path,now()],|r|r.get(0))?;
-        Ok(json!({"id":key,"name":name,"path":path}))
+        let key: String = db.query_row(
+            "INSERT INTO workspaces(id,name,path,created_at) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id",
+            params![id(), name, path, now()],
+            |r| r.get(0),
+        )?;
+        workspace_row(&db, &key)
     }
     pub fn workspaces(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
-        let mut q = db.prepare("SELECT id,name,path FROM workspaces ORDER BY rowid DESC")?;
-        Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<_>>()?)
+        let mut q = db.prepare(
+            "SELECT id,name,path,is_default FROM workspaces ORDER BY is_default DESC,rowid DESC",
+        )?;
+        Ok(q.query_map([], workspace_json)?
+            .collect::<rusqlite::Result<_>>()?)
     }
-    pub fn root(&self, session: &str) -> Result<Option<PathBuf>> {
-        let p: Option<String> = self.conn()?.query_row(
-            "SELECT path FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?",
-            [session],
+    // The default folder is created on first launch. It is a normal workspace:
+    // sessions, tools and commands work there just like in any project folder.
+    pub fn ensure_default_workspace(&self, dir: &Path) -> Result<(String, PathBuf)> {
+        std::fs::create_dir_all(dir)?;
+        let root = dunce::canonicalize(dir)?;
+        let path = root
+            .to_str()
+            .ok_or_else(|| err("Путь должен быть в UTF-8"))?;
+        let name = root.file_name().and_then(|s| s.to_str()).unwrap_or(path);
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("UPDATE workspaces SET is_default=0 WHERE is_default!=0", [])?;
+        let key: String = tx.query_row(
+            "INSERT INTO workspaces(id,name,path,created_at,is_default) VALUES(?,?,?,?,1)
+             ON CONFLICT(path) DO UPDATE SET name=excluded.name,is_default=1 RETURNING id",
+            params![id(), name, path, now()],
             |r| r.get(0),
         )?;
-        let Some(p) = p else { return Ok(None) };
-        let root = PathBuf::from(p);
+        tx.execute(
+            "UPDATE sessions SET workspace_id=? WHERE workspace_id IS NULL",
+            [&key],
+        )?;
+        tx.commit()?;
+        Ok((key, root))
+    }
+    fn default_workspace(&self, db: &rusqlite::Connection) -> Result<Option<(String, String)>> {
+        Ok(db
+            .query_row(
+                "SELECT id,path FROM workspaces WHERE is_default=1 ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+    fn checked_root(path: &str) -> Result<PathBuf> {
+        let root = PathBuf::from(path);
         if !root.is_dir() || dunce::canonicalize(&root)? != root {
             return Err(err("Папка проекта перемещена или недоступна"));
         }
-        Ok(Some(root))
+        Ok(root)
+    }
+    // Returns the workspace folder for a session together with whether it is the
+    // built-in default folder. Legacy sessions without a folder move to it.
+    pub fn root(&self, session: &str) -> Result<(PathBuf, bool)> {
+        let db = self.conn()?;
+        let (own, is_default): (Option<String>, Option<bool>) = db
+            .query_row(
+                "SELECT w.path,w.is_default FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| err("Чат не найден"))?;
+        if let Some(path) = own {
+            return Ok((Self::checked_root(&path)?, is_default.unwrap_or(false)));
+        }
+        let (key, path) = self
+            .default_workspace(&db)?
+            .ok_or_else(|| err("Папка по умолчанию недоступна"))?;
+        db.execute(
+            "UPDATE sessions SET workspace_id=? WHERE id=? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT id FROM workspaces))",
+            params![key, session],
+        )?;
+        Ok((Self::checked_root(&path)?, true))
     }
     pub fn sessions(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
@@ -112,12 +187,26 @@ impl Db {
             "effort":r.get::<_,String>(5)?,"access":r.get::<_,String>(6)?
         })))?.collect::<rusqlite::Result<_>>()?)
     }
+    pub fn default_workspace_id(&self) -> Result<String> {
+        let db = self.conn()?;
+        self.default_workspace(&db)?
+            .map(|(id, _)| id)
+            .ok_or_else(|| err("Папка по умолчанию недоступна"))
+    }
     pub fn create(&self, w: Option<&str>) -> Result<String> {
         let key = id();
         let settings = self.settings()?;
-        self.conn()?.execute(
+        let db = self.conn()?;
+        let workspace = match w {
+            Some(id) => id.to_owned(),
+            None => self
+                .default_workspace(&db)?
+                .map(|(id, _)| id)
+                .ok_or_else(|| err("Папка по умолчанию недоступна"))?,
+        };
+        db.execute(
             "INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at,effort,access) VALUES(?,?,'Новый чат',?,?,?,?,?)",
-            params![key, w, settings.model, now(), now(), settings.effort,settings.access.as_str()],
+            params![key, workspace, settings.model, now(), now(), settings.effort,settings.access.as_str()],
         )?;
         Ok(key)
     }
@@ -230,28 +319,86 @@ mod tests {
     use super::*;
     #[test]
     fn migrate_workspace_keeps_history_and_foreign_keys() {
+        let d = tempfile::tempdir().unwrap();
+        let project = d.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let project = dunce::canonicalize(&project).unwrap();
         let c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(&include_str!("schema.sql").replace(
-            "workspace_id TEXT REFERENCES",
-            "workspace_id TEXT NOT NULL REFERENCES",
-        ))
+        c.execute_batch(
+            &include_str!("schema.sql")
+                .replace(
+                    "workspace_id TEXT REFERENCES",
+                    "workspace_id TEXT NOT NULL REFERENCES",
+                )
+                .replace("is_default INTEGER NOT NULL DEFAULT 0", "ignored INTEGER"),
+        )
         .unwrap();
-        c.execute_batch("INSERT INTO workspaces VALUES('w','folder','.',1);
-            INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at) VALUES('s','w','test','gpt-5.5',1,1);
+        c.execute(
+            "INSERT INTO workspaces(id,name,path,created_at) VALUES('w','folder',?,1)",
+            [project.to_str().unwrap()],
+        )
+        .unwrap();
+        c.execute_batch("INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at) VALUES('s','w','test','gpt-5.5',1,1);
             INSERT INTO messages(id,session_id,role,seq,created_at) VALUES('m','s','user',0,1);
             INSERT INTO parts VALUES('p','m',0,'text','{\"type\":\"text\",\"text\":\"hello\"}');").unwrap();
         let db = Db::new(c).unwrap();
-        let id = db.create(None).unwrap();
-        assert!(db.root(&id).unwrap().is_none());
-        assert_eq!(db.sessions().unwrap().len(), 2);
+        // The schema-less legacy table has no default workspace yet.
+        assert!(db.create(None).is_err());
+        assert!(db.root("s").unwrap().0.ends_with("project"));
         assert_eq!(db.messages("s").unwrap()[0].parts[0]["text"], "hello");
         assert!(db.create(Some("missing")).is_err());
+        let data = tempfile::tempdir().unwrap();
+        let docs = data.path().join("Burmalda AI Code");
+        let (default_id, root) = db.ensure_default_workspace(&docs).unwrap();
+        assert_eq!(root, dunce::canonicalize(&docs).unwrap());
+        assert!(root.is_dir());
+        // Re-running is idempotent and keeps other folders.
+        let again = db.ensure_default_workspace(&docs).unwrap();
+        assert_eq!(again.0, default_id);
+        let list = db.workspaces().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["id"], default_id);
+        assert_eq!(list[0]["isDefault"], true);
+        // A new chat without an explicit folder belongs to the default workspace.
+        let id = db.create(None).unwrap();
+        assert_eq!(db.root(&id).unwrap(), (root.clone(), true));
+        assert_eq!(
+            db.sessions().unwrap()[0]["workspaceId"],
+            default_id.as_str()
+        );
+        // Picking the default folder again reuses the same workspace.
+        let picked = db.workspace(&docs).unwrap();
+        assert_eq!(picked["id"], default_id.as_str());
+        assert_eq!(picked["isDefault"], true);
+        assert_eq!(db.workspaces().unwrap().len(), 2);
+        // Deleting a project folder moves its chats to the default workspace.
         db.conn()
             .unwrap()
-            .execute("DELETE FROM workspaces", [])
+            .execute("DELETE FROM workspaces WHERE id='w'", [])
             .unwrap();
-        assert!(db.root("s").unwrap().is_none());
+        assert_eq!(db.root("s").unwrap(), (root, true));
+        let sessions = db.sessions().unwrap();
+        let old = sessions.iter().find(|s| s["id"] == "s").unwrap();
+        assert_eq!(old["workspaceId"], default_id.as_str());
         assert_eq!(db.messages("s").unwrap().len(), 1);
+    }
+    #[test]
+    fn legacy_folderless_sessions_move_to_default_workspace() {
+        let d = tempfile::tempdir().unwrap();
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(include_str!("schema.sql")).unwrap();
+        c.execute_batch("INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at) VALUES('legacy',NULL,'старый чат','gpt-5.5',1,1);").unwrap();
+        let db = Db::new(c).unwrap();
+        let root = d.path().join("Burmalda AI Code");
+        let (default_id, canonical) = db.ensure_default_workspace(&root).unwrap();
+        let s = db.sessions().unwrap();
+        assert_eq!(s[0]["workspaceId"], default_id.as_str());
+        let (session_root, is_default) = db.root("legacy").unwrap();
+        assert_eq!(session_root, canonical);
+        assert!(is_default);
+        // Sessions created later without a workspace also use the default folder.
+        let id = db.create(None).unwrap();
+        assert_eq!(db.root(&id).unwrap(), (canonical, true));
     }
     #[test]
     fn replay_after_restart() {

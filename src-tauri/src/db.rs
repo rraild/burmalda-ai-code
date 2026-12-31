@@ -96,6 +96,15 @@ impl Db {
         {
             c.execute_batch("ALTER TABLE sessions ADD COLUMN access TEXT NOT NULL DEFAULT 'ask' CHECK(access IN ('ask','auto','full'))")?;
         }
+        if !c
+            .prepare("SELECT * FROM workspaces")?
+            .column_names()
+            .contains(&"is_default")
+        {
+            c.execute_batch(
+                "ALTER TABLE workspaces ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

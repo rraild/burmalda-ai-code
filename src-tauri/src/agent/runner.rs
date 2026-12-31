@@ -33,7 +33,8 @@ pub struct Options {
 pub async fn run(
     state: &Backend,
     e: &Events,
-    root: Option<&Path>,
+    root: &Path,
+    default_workspace: bool,
     options: &Options,
     mut input: Vec<Value>,
     stop: &CancellationToken,
@@ -43,10 +44,16 @@ pub async fn run(
         0,
         types::message(
             "developer",
-            &prompt::instructions(root, model, &options.model.name, options.access),
+            &prompt::instructions(
+                root,
+                default_workspace,
+                model,
+                &options.model.name,
+                options.access,
+            ),
         ),
     );
-    let schemas = root.map_or_else(Vec::new, |_| tools::schemas());
+    let schemas = tools::schemas();
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..50 {
         let mut step = Step::default();
@@ -98,7 +105,7 @@ pub async fn run(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
-            } else if let Some(root) = root {
+            } else {
                 let permitted = options.access.permits(root, name, &args);
                 if !permitted && !state.approve(e, root, name, &args, stop).await {
                     tools::Output::fail("Действие отклонено пользователем")
@@ -113,8 +120,6 @@ pub async fn run(
                     })
                     .await
                 }
-            } else {
-                tools::Output::fail("Без папки проекта инструменты недоступны")
             };
             let end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
             e.emit("tool_end", end.clone());
