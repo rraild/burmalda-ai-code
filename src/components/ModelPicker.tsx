@@ -1,5 +1,9 @@
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ui-sdk/react/popover'
+import { ChevronDown } from 'lucide-react'
 import type { Model } from '../lib/types'
 import { useSettings } from '../stores/settingsStore'
+import { GlassButton } from './liquid-glass/glass-button'
+import { GlassCard } from './liquid-glass/glass-card'
 import { GlassLens } from './liquid-glass/glass-lens'
 import { GlassSelect, type GlassSelectOption } from './liquid-glass/glass-select'
 
@@ -27,7 +31,8 @@ export function ModelPicker({
       value={model}
       placeholder={current?.name ?? modelName(model)}
       options={options}
-      search={models.length > 6 ? 'Поиск модели' : undefined}
+      search="Поиск модели"
+      tempo="quick"
       empty="Модели не найдены"
       disabled={disabled}
       onValueChange={(next) => {
@@ -61,35 +66,88 @@ const short: Record<string, string> = {
 }
 const fallbackNames = ['Низкая', 'Средняя', 'Высокая', 'Оч. высокая', 'Максимум']
 
+// Match Model::effort in llm/catalog.rs. Keep infinity as a preference across models.
+function effortChoice(model: Model | undefined, value: string) {
+  const supported = model?.levels.length ? model.levels : ['low', 'medium', 'high', 'xhigh']
+  const rank = (s: string) => Object.keys(levels).indexOf(s)
+  const distance = (s: string) => Math.abs(rank(s) - rank(value))
+  const max = supported[supported.length - 1]
+  const level = value === 'infinity' ? max : supported.reduce((a, b) => distance(b) < distance(a) ? b : a)
+  const choice = value === 'infinity' ? value : level
+  return { supported, max, level, choice }
+}
+
+export function ModelMenu({
+  model,
+  models,
+  effort,
+  select,
+}: {
+  model: string
+  models: Model[]
+  effort: string
+  select: (model: string, effort: string) => void
+}) {
+  const current = models.find((m) => m.id === model)
+  const name = current?.name ?? modelName(model)
+  const { level, choice } = effortChoice(current, effort)
+  const caption = choice === 'infinity' ? `∞ · ${levels[level]}` : levels[level]
+  const label = `Модель: ${name}. Мощность: ${caption}`
+  return (
+    <Popover>
+      <GlassButton asChild pull={false} tempo="quick" className="model-trigger">
+        <PopoverTrigger aria-label={label} title={label}>
+          <span className="model-name">{name}</span>
+          <span className="model-effort">· {choice === 'infinity' ? '∞' : short[level]}</span>
+          <ChevronDown aria-hidden />
+        </PopoverTrigger>
+      </GlassButton>
+      <PopoverContent
+        className="model-menu"
+        side="top"
+        align="start"
+        sideOffset={10}
+        initialFocus="[data-current]"
+      >
+        <GlassCard className="model-panel rounded-[22px]" surface="frosted" tintAmount="tinted">
+          <PopoverTitle aria-live="polite">
+            <span className="sr-only">Мощность: </span>{caption}
+          </PopoverTitle>
+          <ModelPicker
+            model={model}
+            models={models}
+            select={(id) => select(id, effortChoice(models.find((m) => m.id === id), choice).choice)}
+          />
+          <EffortPicker model={model} value={effort} select={(v) => select(model, v)} dots />
+        </GlassCard>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 export function EffortPicker({
   model,
   value,
   select,
   disabled,
+  dots,
 }: {
   model: string
   value: string
   select: (s: string) => void
   disabled?: boolean
+  dots?: boolean
 }) {
   const item = useSettings((s) => s.models.find((m) => m.id === model))
-  const supported = item?.levels.length ? item.levels : ['low', 'medium', 'high', 'xhigh']
-  const rank = (s: string) => Object.keys(levels).indexOf(s)
-  const closest = (choice: string) =>
-    supported.reduce((a, b) =>
-      Math.abs(rank(b) - rank(choice)) < Math.abs(rank(a) - rank(choice)) ? b : a,
-    )
-  const max = supported[supported.length - 1]
-  const infinite = value === 'infinity'
-  const level = infinite ? max : closest(value)
+  const { supported, max, choice } = effortChoice(item, value)
   const steps: (string | undefined)[] = Array.from({ length: 5 }, (_, i) => supported[i])
   // Keep a saved higher level visible even when the catalog changes.
-  if (!infinite && !steps.includes(level)) steps[4] = level
   steps.push('infinity')
-  const index = steps.indexOf(infinite ? 'infinity' : level)
+  if (!steps.includes(choice)) steps[4] = choice
+  const index = steps.indexOf(choice)
   return (
     <div
-      className="effort"
+      className={dots ? 'effort-dots' : 'effort'}
       role="radiogroup"
       aria-label="Мощность рассуждений"
       data-glass-host=""
@@ -133,6 +191,7 @@ export function EffortPicker({
             key={i}
             role="radio"
             aria-checked={index === i}
+            data-current={index === i ? '' : undefined}
             aria-label={caption}
             title={caption}
             tabIndex={index === i ? 0 : -1}
@@ -147,7 +206,11 @@ export function EffortPicker({
                 className="effort-highlight absolute inset-0 rounded-full"
               />
             )}
-            <span className="relative z-20">{label}</span>
+            {dots && step !== 'infinity' ? (
+              <span aria-hidden className="effort-dot relative z-20" />
+            ) : (
+              <span className="relative z-20">{label}</span>
+            )}
           </button>
         )
       })}

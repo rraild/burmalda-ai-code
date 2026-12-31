@@ -165,36 +165,121 @@
   background: var(--accent);
   box-shadow: inset 0 1px 0 #ffffff4d;
 }
-/* The composer column is at most 820px wide. Once the attachment button joins
-   the row, the effort control always takes its own full-width line so model,
-   access and the 40px action buttons never overflow the composer during a run. */
-@container (max-width: 900px) {
-  .composer-actions {
-    flex-wrap: wrap;
-  }
-  .composer .effort {
-    order: 1;
-    flex: 1 1 100%;
-    justify-content: space-between;
-  }
-  .composer .effort-pill {
-    flex: 1;
-  }
-  .model-select [data-glass-host] {
-    padding-inline: 10px;
+.model-trigger {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 320px;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--stroke);
+}
+.model-trigger > span {
+  min-width: 0;
+}
+.model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-effort,
+.model-trigger .lucide-chevron-down {
+  color: var(--soft);
+}
+.model-trigger > :is(.model-effort, :has(.model-effort)) {
+  flex: none;
+}
+.model-trigger[aria-expanded='true'] .lucide-chevron-down {
+  transform: rotate(180deg);
+}
+.model-menu {
+  width: 278px;
+  max-width: calc(100vw - 16px);
+  border-radius: 22px;
+  background: transparent;
+  overflow: visible;
+  box-shadow: var(--elevation);
+  outline: none;
+}
+.model-panel {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  background: var(--surface);
+  border-color: var(--stroke);
+  color: var(--text);
+}
+.model-panel h2 {
+  text-align: center;
+  font-size: 16px;
+  font-weight: 650;
+}
+.model-panel .model-select [data-glass-host] {
+  width: 100%;
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--line);
+}
+.model-panel .model-select [data-glass-host] > svg {
+  transform: rotate(-90deg);
+}
+.effort-dots {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  user-select: none;
+}
+.effort-dots::before,
+.effort-dots .effort-pill:last-child {
+  background: var(--raised);
+  box-shadow: var(--specular), inset 0 0 0 1px var(--line);
+}
+.effort-dots::before {
+  content: '';
+  position: absolute;
+  inset: 0 48px 0 0;
+  border-radius: 9999px;
+}
+.effort-dots .effort-pill {
+  height: 40px;
+  flex: 1;
+  padding: 0;
+}
+.effort-dots .effort-pill:last-child {
+  margin-left: 8px;
+  flex: 0 0 40px;
+  font: 600 22px/1 'Segoe UI', sans-serif;
+}
+.effort-dot {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.effort-dots .effort-highlight {
+  inset: 4px;
+}
+[data-glass-moving] .effort-highlight {
+  opacity: 0;
+}
+[data-glass-traveling] .effort-pill[aria-checked='true'] {
+  color: var(--soft);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .model-menu:popover-open[data-placed] {
+    animation: reveal 160ms var(--ease);
+    transform-origin: bottom left;
   }
 }
-@container (max-width: 520px) {
+@container (max-width: 580px) {
   .access-trigger .access-label {
     display: none;
   }
-  .composer .model-select {
-    flex: 1 1 0;
-    max-width: none;
-  }
-  .composer .model-select [data-glass-host] {
-    width: 100%;
-    max-width: none;
+  .model-trigger {
+    padding-inline: 10px;
+    gap: 4px;
   }
 }
 @media (forced-colors: active) {

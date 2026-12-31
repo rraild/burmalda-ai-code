@@ -21,7 +21,7 @@ import { microphone, useVoice } from '../stores/voiceStore'
 import { VoicePreview } from './VoicePreview'
 import { AccessPicker, Approval } from './AccessPicker'
 import { blank, cancel, useChat } from '../stores/chatStore'
-import { ModelPicker, EffortPicker } from './ModelPicker'
+import { ModelMenu } from './ModelPicker'
 import { QueuePanel } from './QueuePanel'
 import { AttachmentThumb } from './AttachmentThumb'
 import { useSessions } from '../stores/sessionStore'
@@ -248,10 +248,9 @@ export function Composer({
         />
         <VoicePreview />
         <div className="composer-actions">
-          <ModelPicker {...{ model, models, select }} />
-          <EffortPicker model={model} value={effort} select={(v) => select(model, v)} />
+          <ModelMenu key={id} {...{ model, models, effort, select }} />
           <AccessPicker
-            key={id}
+            key={'access:' + id}
             disabled={!!run || pending}
             value={access}
             select={(access) => {
