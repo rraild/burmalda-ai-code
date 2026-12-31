@@ -3,8 +3,9 @@ mod bash;
 mod edit;
 mod fs;
 mod grep;
+use crate::attachments;
 use access::Access;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -35,7 +36,7 @@ pub fn schemas() -> Vec<Value> {
         ),
         tool(
             "read_file",
-            "Read a UTF-8 file, with 1-based line numbers. Default limit: 2000.",
+            "Read a UTF-8 file, with 1-based line numbers. Default limit: 2000. PNG, JPEG, WebP and GIF images are returned as image content.",
             json!({"path":s,"offset":n,"limit":n}),
             &["path"],
         ),
@@ -65,13 +66,15 @@ pub struct Output {
     pub output: String,
     pub diff: Option<String>,
     pub error: bool,
+    // Model-ready image content items: { mediaType, dataUrl, name }.
+    pub images: Vec<Value>,
 }
 impl Output {
     pub fn fail(error: impl ToString) -> Self {
         Self {
             output: error.to_string(),
             error: true,
-            diff: None,
+            ..Default::default()
         }
     }
 }
@@ -89,11 +92,29 @@ fn execute(
 ) -> Result<Output> {
     let output = match name {
         "edit_file" | "write_file" => return edit::change(root, name, args, stop, mode),
-        "read_file" => fs::read(
-            &fs::target(root, arg(args, "path")?, mode)?,
-            args["offset"].as_u64().unwrap_or(1) as usize,
-            args["limit"].as_u64().unwrap_or(2000) as usize,
-        )?,
+        "read_file" => {
+            let path = fs::target(root, arg(args, "path")?, mode)?;
+            if attachments::looks_like_image(&path) {
+                ensure!(!stop.is_cancelled(), "Операция отменена");
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image");
+                let (media_type, data_url, width, height) =
+                    attachments::image_content(&path, name)?;
+                return Ok(Output {
+                    output: format!(
+                        "Изображение {name}: {width}×{height}, {media_type}. Содержимое передано как изображение."
+                    ),
+                    images: vec![
+                        json!({"mediaType": media_type, "dataUrl": data_url, "name": name}),
+                    ],
+                    ..Default::default()
+                });
+            }
+            fs::read(
+                &path,
+                args["offset"].as_u64().unwrap_or(1) as usize,
+                args["limit"].as_u64().unwrap_or(2000) as usize,
+            )?
+        }
         "list_dir" | "grep" | "glob" => grep::search(root, name, args, stop, mode)?,
         _ => bail!("Неизвестный инструмент: {name}"),
     };
@@ -137,5 +158,76 @@ pub async fn run(
         Ok(Ok(out)) => out,
         Ok(Err(e)) => Output::fail(format!("{e:#}")),
         Err(_) => Output::fail("Инструмент завершился с ошибкой"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn read_image_returns_model_content_and_replays_as_input_image() {
+        let d = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(d.path()).unwrap();
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            6,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        std::fs::write(root.join("pic.png"), &png).unwrap();
+        std::fs::write(root.join("broken.png"), b"oops").unwrap();
+        let stop = CancellationToken::new();
+        let out = run(
+            &root,
+            "read_file",
+            &json!({"path":"pic.png"}),
+            &stop,
+            Access::Full,
+            |_| {},
+        )
+        .await;
+        assert!(!out.error, "{}", out.output);
+        assert!(out.output.contains("8×6"), "{}", out.output);
+        assert_eq!(out.images.len(), 1);
+        assert_eq!(out.images[0]["mediaType"], "image/png");
+        assert!(
+            out.images[0]["dataUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let mut replay = vec![];
+        crate::agent::runner::replay(
+            &mut replay,
+            &[json!({
+                "type": "tool_result",
+                "callId": "c1",
+                "output": out.output,
+                "images": out.images,
+            })],
+        );
+        assert_eq!(replay[0]["type"], "function_call_output");
+        assert_eq!(replay[0]["output"][0]["type"], "input_text");
+        assert_eq!(replay[0]["output"][1]["type"], "input_image");
+        assert!(
+            replay[0]["output"][1]["image_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let broken = run(
+            &root,
+            "read_file",
+            &json!({"path":"broken.png"}),
+            &stop,
+            Access::Full,
+            |_| {},
+        )
+        .await;
+        assert!(broken.error);
+        assert!(broken.output.contains("broken.png"), "{}", broken.output);
+        assert!(broken.images.is_empty());
     }
 }

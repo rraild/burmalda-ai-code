@@ -1,4 +1,5 @@
 mod agent;
+mod attachments;
 mod auth;
 mod commands;
 mod db;
@@ -21,6 +22,10 @@ struct Backend {
     grants: Mutex<HashMap<String, std::collections::HashSet<[u8; 32]>>>,
     runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     db: db::Db,
+    // Attachment files live in app data / attachments. Pending uploads are not in
+    // the database until a message that references them is stored.
+    attachments: attachments::Store,
+    pending: Mutex<HashMap<String, (String, attachments::Attachment)>>,
     client: reqwest::Client,
     login: Mutex<Option<auth::oauth::Pending>>,
     refresh: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -47,12 +52,16 @@ pub fn run() {
                 .or_else(dirs::home_dir)
                 .ok_or("Не удалось определить папку документов")?;
             db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
+            let attachments = attachments::Store::new(dir.join("attachments"));
+            attachments.cleanup(&db.attachment_files()?);
             app.manage(Backend {
                 catalog: Default::default(),
-                approvals: Mutex::default(),
+                approvals: Default::default(),
                 grants: Default::default(),
                 runs: Mutex::default(),
                 db,
+                attachments,
+                pending: Default::default(),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(Duration::from_secs(20))
@@ -98,6 +107,11 @@ pub fn run() {
             queue_send,
             queue_delete,
             queue_edit,
+            attachments_pick,
+            attachments_add_files,
+            attachments_add_bytes,
+            attachments_remove,
+            attachment_data,
             cancel_run
         ])
         .run(tauri::generate_context!())

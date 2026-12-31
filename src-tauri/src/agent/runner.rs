@@ -16,12 +16,33 @@ pub fn replay(input: &mut Vec<Value>, parts: &[Value]) {
             Some("raw_output") => {
                 input.extend(p["items"].as_array().into_iter().flatten().cloned())
             }
-            Some("tool_result") => input.push(
-                json!({"type":"function_call_output","call_id":p["callId"],"output":p["output"]}),
-            ),
+            Some("tool_result") => input.push(json!({
+                "type": "function_call_output",
+                "call_id": p["callId"],
+                "output": tool_output(p),
+            })),
             _ => (),
         }
     }
+}
+
+// Text tool results stay plain strings. Results that carry images use the
+// Responses API content array so the model actually sees the image.
+fn tool_output(p: &Value) -> Value {
+    let images = p["images"].as_array().filter(|items| !items.is_empty());
+    let Some(images) = images else {
+        return p["output"].clone();
+    };
+    let mut content = vec![json!({
+        "type": "input_text",
+        "text": p["output"].as_str().unwrap_or_default(),
+    })];
+    for image in images {
+        if let Some(url) = image["dataUrl"].as_str() {
+            content.push(json!({"type":"input_image","image_url":url}));
+        }
+    }
+    Value::Array(content)
 }
 
 pub struct Options {
@@ -121,7 +142,10 @@ pub async fn run(
                     .await
                 }
             };
-            let end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
+            let mut end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
+            if !result.images.is_empty() {
+                end["images"] = json!(result.images);
+            }
             e.emit("tool_end", end.clone());
             state.db.result(&key, index, &end)?;
             parts[index] = end;

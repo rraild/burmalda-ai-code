@@ -253,6 +253,8 @@ mod tests {
             grants: Default::default(),
             runs: Default::default(),
             db: crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
+            attachments: crate::attachments::Store::new(std::env::temp_dir()),
+            pending: Default::default(),
             client: reqwest::Client::new(),
             login: Default::default(),
             refresh: Default::default(),

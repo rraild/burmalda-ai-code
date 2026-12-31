@@ -159,7 +159,7 @@ pub async fn run(
     Ok(Output {
         output: format!("{text}\n{status}"),
         error,
-        diff: None,
+        ..Default::default()
     })
 }
 

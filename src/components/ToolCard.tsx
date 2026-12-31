@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import type { Tool } from '../lib/types'
 import { memo, useLayoutEffect, useRef } from 'react'
+import { openLightbox } from './Lightbox'
 const labels: Record<string, string> = {
   read_file: 'Чтение',
   write_file: 'Запись',
@@ -39,7 +40,7 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
   return (
     <details
       className={'tool ' + (t.isError ? 'failed' : '')}
-      open={(t.running && t.name === 'bash') || t.isError}
+      open={(t.running && t.name === 'bash') || t.isError || !!t.images?.length}
     >
       <summary>
         <Symbol className={t.running ? 'animate-spin' : ''} />
@@ -69,6 +70,28 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
             </span>
           ))}
         </pre>
+      )}
+      {!!t.images?.length && (
+        <div className="tool-images">
+          {t.images.map((img, i) => (
+            <button
+              key={i}
+              type="button"
+              className="att-thumb tool-shot"
+              onClick={() =>
+                openLightbox({
+                  dataUrl: img.dataUrl,
+                  name: img.name ?? 'Изображение',
+                  mediaType: img.mediaType,
+                })
+              }
+              aria-label={`Открыть изображение ${img.name ?? ''}`.trim()}
+              title="Увеличить"
+            >
+              <img src={img.dataUrl} alt={img.name ?? 'Изображение'} draggable={false} />
+            </button>
+          ))}
+        </div>
       )}
     </details>
   )

@@ -1,5 +1,6 @@
 use crate::{
     Backend,
+    attachments::{self, Attachment, Store},
     auth::oauth,
     db::{self, Account},
     error::{Result, err},
@@ -7,6 +8,8 @@ use crate::{
     llm::{catalog, types},
     tools::access::{Access, Decision},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
 
@@ -298,10 +301,29 @@ pub async fn sessions_delete(state: State<'_, Backend>, session_id: String) -> R
     if runs.values().any(|(s, _)| s == &session_id) {
         return Err(err("Сначала остановите генерацию"));
     }
+    let files = state.db.files_for_session(&session_id)?;
     state
         .db
         .conn()?
         .execute("DELETE FROM sessions WHERE id=?", [&session_id])?;
+    for file in files {
+        state.attachments.remove_file(&file);
+    }
+    // Unsent uploads of this chat are no longer reachable from any message.
+    let pending: Vec<Attachment> = {
+        let mut map = state.pending.lock().await;
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, (owner, _))| owner == &session_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter()
+            .filter_map(|id| map.remove(id).map(|(_, a)| a))
+            .collect()
+    };
+    for a in pending {
+        state.attachments.remove_id(&a.id);
+    }
     state.grants.lock().await.remove(&session_id);
     Ok(())
 }
@@ -361,7 +383,7 @@ async fn prepare(
         root,
         default_workspace,
         options,
-        state.db.input(session_id)?,
+        state.db.input(session_id, &state.attachments)?,
     ))
 }
 
@@ -492,7 +514,9 @@ async fn promote_next(
     if !state.db.mark_sent(session_id, &item.id)? {
         return Ok(None);
     }
-    input.push(types::user_input(&item.parts));
+    input.push(types::user_input(&item.parts, |id| {
+        state.attachments.read_data_url(id).ok()
+    }));
     Ok(Some(register(
         app,
         runs,
@@ -508,6 +532,27 @@ async fn promote_next(
     )))
 }
 
+fn image_part(a: &Attachment) -> Value {
+    json!({
+        "type": "image",
+        "attachmentId": a.id,
+        "name": a.name,
+        "mediaType": a.media_type,
+        "width": a.width,
+        "height": a.height,
+        "size": a.size,
+    })
+}
+
+fn user_parts(text: &str, files: &[Attachment]) -> Vec<Value> {
+    let mut parts = vec![];
+    if !text.trim().is_empty() {
+        parts.push(json!({"type":"text","text":text}));
+    }
+    parts.extend(files.iter().map(image_part));
+    parts
+}
+
 #[tauri::command]
 pub async fn send_message(
     app: AppHandle,
@@ -516,27 +561,49 @@ pub async fn send_message(
     message_id: String,
     text: String,
     model: String,
+    attachments: Option<Vec<String>>,
 ) -> Result<Value> {
-    if !catalog::valid_id(&model) || text.trim().is_empty() {
-        return Err(err("Выберите модель и введите сообщение"));
+    let ids = attachments.unwrap_or_default();
+    if !catalog::valid_id(&model) || (text.trim().is_empty() && ids.is_empty()) {
+        return Err(err(
+            "Выберите модель и введите сообщение или прикрепите изображение",
+        ));
     }
     let mut runs = state.runs.lock().await;
     let busy =
         runs.values().any(|(id, _)| id == &session_id) || !state.db.queued(&session_id)?.is_empty();
+    let files = state.take_pending(&session_id, &ids).await?;
+    let parts = user_parts(&text, &files);
     if busy {
-        let parts = [json!({"type":"text","text":text})];
-        state
-            .db
-            .append_message(&message_id, &session_id, "user", &parts, &model, "queued")?;
+        if let Err(e) =
+            state
+                .db
+                .append_message(&message_id, &session_id, "user", &parts, &model, "queued")
+        {
+            state.restore_pending(&session_id, files).await;
+            return Err(e);
+        }
         return Ok(json!({"messageId": message_id, "status": "queued"}));
     }
     let (root, default_workspace, options, mut input) =
-        prepare(&state, &session_id, &model).await?;
-    input.push(types::message("user", &text));
-    let parts = [json!({"type":"text","text":text})];
-    state
-        .db
-        .append_message(&message_id, &session_id, "user", &parts, &model, "sent")?;
+        match prepare(&state, &session_id, &model).await {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                state.restore_pending(&session_id, files).await;
+                return Err(e);
+            }
+        };
+    input.push(types::user_input(&parts, |id| {
+        state.attachments.read_data_url(id).ok()
+    }));
+    if let Err(e) =
+        state
+            .db
+            .append_message(&message_id, &session_id, "user", &parts, &model, "sent")
+    {
+        state.restore_pending(&session_id, files).await;
+        return Err(e);
+    }
     let started = register(
         &app,
         &mut runs,
@@ -580,7 +647,9 @@ pub async fn queue_send(
     if !state.db.mark_sent(&session_id, &message_id)? {
         return Err(err("Сообщение уже отправлено или удалено"));
     }
-    input.push(types::user_input(&item.parts));
+    input.push(types::user_input(&item.parts, |id| {
+        state.attachments.read_data_url(id).ok()
+    }));
     let started = register(
         &app,
         &mut runs,
@@ -607,8 +676,12 @@ pub async fn queue_delete(
     message_id: String,
 ) -> Result<()> {
     let _runs = state.runs.lock().await;
+    let files = state.db.files_for_message(&message_id)?;
     if !state.db.delete_queued(&session_id, &message_id)? {
         return Err(err("Сообщение уже отправлено или удалено"));
+    }
+    for file in files {
+        state.attachments.remove_file(&file);
     }
     Ok(())
 }
@@ -631,4 +704,212 @@ pub async fn queue_edit(
         return Err(err("Сообщение уже отправлено или удалено"));
     }
     Ok(())
+}
+
+impl Backend {
+    async fn take_pending(&self, session_id: &str, ids: &[String]) -> Result<Vec<Attachment>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
+        if ids.len() > attachments::MAX_PER_MESSAGE {
+            return Err(err(
+                "К одному сообщению можно прикрепить не больше 8 изображений",
+            ));
+        }
+        let mut pending = self.pending.lock().await;
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            if !seen.insert(id.as_str()) {
+                return Err(err("Вложение уже добавлено"));
+            }
+            let Some(entry) = pending.get(id) else {
+                return Err(err("Вложение не найдено. Прикрепите изображение заново"));
+            };
+            if entry.0 != session_id {
+                return Err(err("Вложение относится к другому чату"));
+            }
+            if !self.attachments.exists(&entry.1.id, &entry.1.media_type) {
+                return Err(err(
+                    "Файл вложения не найден. Прикрепите изображение заново",
+                ));
+            }
+        }
+        Ok(ids
+            .iter()
+            .filter_map(|id| pending.remove(id).map(|(_, a)| a))
+            .collect())
+    }
+
+    async fn restore_pending(&self, session_id: &str, files: Vec<Attachment>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut pending = self.pending.lock().await;
+        for a in files {
+            pending.insert(a.id.clone(), (session_id.to_owned(), a));
+        }
+    }
+
+    async fn import_attachment(
+        &self,
+        session_id: &str,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Attachment> {
+        let full = || err("К одному сообщению можно прикрепить не больше 8 изображений");
+        {
+            let pending = self.pending.lock().await;
+            if pending
+                .values()
+                .filter(|(owner, _)| owner == session_id)
+                .count()
+                >= attachments::MAX_PER_MESSAGE
+            {
+                return Err(full());
+            }
+        }
+        let store: Store = self.attachments.clone();
+        let name = name.to_owned();
+        let added = tokio::task::spawn_blocking(move || store.add(&name, &bytes))
+            .await
+            .map_err(|_| err("Не удалось обработать изображение"))?
+            .map_err(|e| err(format!("{e:#}")))?;
+        let mut pending = self.pending.lock().await;
+        let exists = self.db.conn().and_then(|db| {
+            Ok(db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)",
+                [session_id],
+                |row| row.get::<_, bool>(0),
+            )?)
+        });
+        if !matches!(exists, Ok(true)) {
+            self.attachments.remove_id(&added.id);
+            return Err(exists.err().unwrap_or_else(|| err("Чат уже удалён")));
+        }
+        if pending
+            .values()
+            .filter(|(owner, _)| owner == session_id)
+            .count()
+            >= attachments::MAX_PER_MESSAGE
+        {
+            drop(pending);
+            self.attachments.remove_id(&added.id);
+            return Err(full());
+        }
+        pending.insert(added.id.clone(), (session_id.to_owned(), added.clone()));
+        Ok(added)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    added: Vec<Attachment>,
+    errors: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn attachments_pick(app: AppHandle) -> Result<Vec<String>> {
+    let Some(files) = app
+        .dialog()
+        .file()
+        .add_filter("Изображения", &["png", "jpeg", "jpg", "webp", "gif"])
+        .blocking_pick_files()
+    else {
+        return Ok(vec![]);
+    };
+    let mut paths = Vec::with_capacity(files.len());
+    for file in files {
+        let path = file.into_path().map_err(|_| err("Некорректный путь"))?;
+        paths.push(
+            path.to_str()
+                .ok_or_else(|| err("Путь должен быть в UTF-8"))?
+                .to_owned(),
+        );
+    }
+    Ok(paths)
+}
+
+fn read_source(path: &str) -> std::result::Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "Не удалось открыть файл".to_owned())?;
+    if !meta.is_file() {
+        return Err("Это не файл".into());
+    }
+    if meta.len() > attachments::MAX_SOURCE_BYTES {
+        return Err("Файл больше 20 МБ".into());
+    }
+    std::fs::read(path).map_err(|_| "Не удалось прочитать файл".to_owned())
+}
+
+#[tauri::command]
+pub async fn attachments_add_files(
+    state: State<'_, Backend>,
+    session_id: String,
+    paths: Vec<String>,
+) -> Result<ImportResult> {
+    let mut result = ImportResult {
+        added: vec![],
+        errors: vec![],
+    };
+    for path in paths {
+        let name = attachments::name_from_path(&path);
+        let source_path = path.clone();
+        let read = tokio::task::spawn_blocking(move || read_source(&source_path))
+            .await
+            .map_err(|_| err("Не удалось прочитать файл"))?;
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                result.errors.push(format!("{name}: {reason}"));
+                continue;
+            }
+        };
+        match state.import_attachment(&session_id, &name, bytes).await {
+            Ok(added) => result.added.push(added),
+            Err(e) => result.errors.push(format!("{name}: {e}")),
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn attachments_add_bytes(
+    state: State<'_, Backend>,
+    session_id: String,
+    name: String,
+    data_base64: String,
+) -> Result<Attachment> {
+    let raw = data_base64
+        .split_once(',')
+        .map(|(_, body)| body)
+        .unwrap_or(&data_base64);
+    if raw.len() > 30 * 1024 * 1024 {
+        return Err(err("Файл больше 20 МБ"));
+    }
+    let bytes = STANDARD
+        .decode(raw)
+        .map_err(|_| err("Некорректные данные изображения"))?;
+    state
+        .import_attachment(&session_id, &attachments::clean_name(&name), bytes)
+        .await
+}
+
+#[tauri::command]
+pub async fn attachments_remove(state: State<'_, Backend>, id: String) -> Result<()> {
+    let removed = state.pending.lock().await.remove(&id);
+    if removed.is_some() {
+        let store = state.attachments.clone();
+        let key = id.clone();
+        let _ = tokio::task::spawn_blocking(move || store.remove_id(&key)).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn attachment_data(state: State<'_, Backend>, id: String) -> Result<String> {
+    let store = state.attachments.clone();
+    tokio::task::spawn_blocking(move || store.read_data_url(&id))
+        .await
+        .map_err(|_| err("Не удалось прочитать вложение"))?
+        .map_err(|e| err(format!("{e:#}")))
 }

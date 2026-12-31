@@ -34,16 +34,29 @@ pub fn message(role: &str, text: &str) -> Value {
 
 // Builds a user message from stored parts. Text and image parts map to
 // Responses API content items; new content kinds are added here once.
-pub fn user_input(parts: &[Value]) -> Value {
-    let mut content: Vec<Value> = parts
-        .iter()
-        .filter_map(|p| match p["type"].as_str() {
+pub fn user_input(parts: &[Value], mut image_url: impl FnMut(&str) -> Option<String>) -> Value {
+    let mut content: Vec<Value> = Vec::new();
+    for p in parts {
+        match p["type"].as_str() {
             Some("text") => {
-                Some(json!({"type":"input_text","text":p["text"].as_str().unwrap_or_default()}))
+                content.push(
+                    json!({"type":"input_text","text":p["text"].as_str().unwrap_or_default()}),
+                );
             }
-            _ => None,
-        })
-        .collect();
+            Some("image") => {
+                let url = p["attachmentId"].as_str().and_then(&mut image_url);
+                match url {
+                    Some(image_url) => {
+                        content.push(json!({"type":"input_image","image_url":image_url}))
+                    }
+                    None => {
+                        content.push(json!({"type":"input_text","text":"[Изображение недоступно]"}))
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
     if content.is_empty() {
         content.push(json!({"type":"input_text","text":""}));
     }
@@ -86,5 +99,41 @@ impl Failure {
             }
             Self::Other(s) => s.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn user_input_maps_images_to_data_urls() {
+        let parts = [
+            json!({"type":"text","text":"Что на фото?"}),
+            json!({"type":"image","attachmentId":"a"}),
+            json!({"type":"image","attachmentId":"missing"}),
+        ];
+        let message = user_input(&parts, |id| {
+            (id == "a").then(|| "data:image/png;base64,AAAA".to_owned())
+        });
+        assert_eq!(message["role"], "user");
+        assert_eq!(message["content"][0]["type"], "input_text");
+        assert_eq!(message["content"][1]["type"], "input_image");
+        assert_eq!(
+            message["content"][1]["image_url"],
+            "data:image/png;base64,AAAA"
+        );
+        assert_eq!(message["content"][2]["type"], "input_text");
+        assert!(
+            message["content"][2]["text"]
+                .as_str()
+                .unwrap()
+                .contains("недоступно")
+        );
+        // Image-only messages contain no empty text placeholder.
+        let only = user_input(&[json!({"type":"image","attachmentId":"a"})], |_| {
+            Some("data:image/png;base64,AAAA".into())
+        });
+        assert_eq!(only["content"].as_array().unwrap().len(), 1);
+        assert_eq!(only["content"][0]["type"], "input_image");
     }
 }
