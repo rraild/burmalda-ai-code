@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { desktop, subscribe } from './lib/ipc'
 import { Sidebar } from './components/Sidebar'
-import { ChatView } from './components/ChatView'
+import { ChatView, Header } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { OAuthDialog } from './components/OAuthDialog'
 import { UpdateDialog } from './components/UpdateDialog'
@@ -90,31 +90,20 @@ export default function App() {
   }, [])
   return (
     <div className="shell">
-      <svg className="optics" width="0" height="0" aria-hidden="true">
-        <defs>
-          <filter id="glass-rim" colorInterpolationFilters="sRGB">
-            <feTurbulence baseFrequency=".013 .055" numOctaves="1" seed="7" result="map" />
-            <feDisplacementMap
-              in="SourceGraphic"
-              in2="map"
-              scale="4"
-              xChannelSelector="R"
-              yChannelSelector="G"
+      <Header open={open} toggle={() => toggle(!open)} />
+      <div className="workspace">
+        {open && (
+          <>
+            <Sidebar />
+            <button
+              className="scrim"
+              onClick={() => toggle(false)}
+              aria-label="Скрыть боковую панель"
             />
-          </filter>
-        </defs>
-      </svg>
-      {open && (
-        <>
-          <Sidebar hide={() => toggle(false)} />
-          <button
-            className="scrim"
-            onClick={() => toggle(false)}
-            aria-label="Скрыть боковую панель"
-          />
-        </>
-      )}
-      <ChatView collapsed={!open} show={() => toggle(true)} />
+          </>
+        )}
+        <ChatView />
+      </div>
       <OAuthDialog />
       <UpdateDialog />
       {tab ? (

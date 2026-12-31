@@ -1,51 +1,46 @@
 import { FolderOpen, ChevronDown, FolderPlus, Check, FolderMinus } from 'lucide-react'
-import { useState } from 'react'
 import { useSessions } from '../stores/sessionStore'
+import { useChat } from '../stores/chatStore'
+import { Popover } from './Popover'
+
 export function WorkspacePicker() {
-  const { workspace, workspaces, pick, project } = useSessions()
-  const [open, toggle] = useState(false)
-  return (
-    <div
-      className="relative"
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) toggle(false)
-      }}
-      onKeyDown={(e) => {
-        if (open && e.key === 'Escape') {
-          e.stopPropagation()
-          toggle(false)
-        }
-      }}
-    >
-      <button
-        className="picker"
-        onClick={() => (workspaces.length ? toggle(!open) : pick())}
-        title={workspace?.path}
-      >
+  const { id, workspace, workspaces, pick, project } = useSessions()
+  const busy = useChat((s) => !!s.chats[id]?.run || !!s.chats[id]?.pending)
+  const name = workspace?.name ?? 'Выбрать папку'
+  if (!workspaces.length)
+    return (
+      <button className="picker" disabled={busy} onClick={pick} title="Выбрать папку (Ctrl+O)">
         <FolderOpen />
-        <span className="truncate">{workspace?.name ?? 'Выбрать папку'}</span>
-        <ChevronDown className="ml-auto" />
+        {name}
+        <kbd>Ctrl O</kbd>
       </button>
-      {open && (
-        <div className="popup">
-          {workspace && (
-            <button
-              onClick={() => {
-                toggle(false)
-                void project()
-              }}
-            >
-              <FolderMinus />
-              Без папки
-            </button>
-          )}
+    )
+  return (
+    <Popover
+      menu
+      className="picker"
+      label={'Папка проекта: ' + name}
+      title={workspace?.path ?? name}
+      disabled={busy}
+      trigger={
+        <>
+          <FolderOpen />
+          <span className="truncate">{name}</span>
+          <ChevronDown />
+        </>
+      }
+    >
+      {(close) => (
+        <>
           {workspaces.map((w) => (
             <button
+              role="menuitemradio"
+              aria-checked={w.id === workspace?.id}
               key={w.id}
               title={w.path}
               onClick={() => {
-                toggle(false)
-                void project(w)
+                close()
+                if (w.id !== workspace?.id) void project(w)
               }}
             >
               <FolderOpen />
@@ -53,17 +48,30 @@ export function WorkspacePicker() {
               {w.id === workspace?.id && <Check className="ml-auto" />}
             </button>
           ))}
+          {workspace && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                close()
+                void project()
+              }}
+            >
+              <FolderMinus />
+              Без папки
+            </button>
+          )}
           <button
+            role="menuitem"
             onClick={() => {
-              toggle(false)
+              close()
               void pick()
             }}
           >
             <FolderPlus />
-            Открыть папку…
+            Открыть папку…<kbd>Ctrl O</kbd>
           </button>
-        </div>
+        </>
       )}
-    </div>
+    </Popover>
   )
 }

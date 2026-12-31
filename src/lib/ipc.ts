@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { AgentEvent } from './types'
 
 export const desktop = isTauri()
-// A send or refresh immediately after moving the slider must see the latest choice.
+// A send or refresh immediately after changing effort must see the latest choice.
 let pendingModel = Promise.resolve()
 export function call<T = void>(name: string, args?: Record<string, unknown>): Promise<T> {
   if (!desktop)

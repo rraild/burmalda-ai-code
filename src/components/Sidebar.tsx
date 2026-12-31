@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  PanelLeft,
   SquarePen,
   MessageSquare,
   ShieldQuestion,
@@ -9,14 +8,11 @@ import {
   Trash2,
   LoaderCircle,
   Settings2,
-  UserRound,
   Check,
   X,
 } from 'lucide-react'
-import { WorkspacePicker } from './WorkspacePicker'
 import { useSessions } from '../stores/sessionStore'
 import { useSettings } from '../stores/settingsStore'
-import { useAccounts } from '../stores/accountStore'
 import { useChat } from '../stores/chatStore'
 import type { Session } from '../lib/types'
 
@@ -52,6 +48,7 @@ function Row({ row }: { row: Session }) {
           }}
         >
           <input
+            aria-label="Название чата"
             value={text}
             maxLength={140}
             onChange={(e) => change(e.target.value)}
@@ -102,6 +99,7 @@ function Row({ row }: { row: Session }) {
         <>
           <button
             className="row min-w-0"
+            aria-current={row.id === id ? 'page' : undefined}
             title={row.title + ' · ' + (folder?.path ?? 'Без папки')}
             onClick={() => activate(row.id)}
             onContextMenu={(e) => {
@@ -118,11 +116,7 @@ function Row({ row }: { row: Session }) {
             )}
             <span className="truncate">
               {row.title}
-              {waiting ? (
-                <small className="block truncate warm">Нужно разрешение</small>
-              ) : folder && (
-                <small className="block truncate text-[var(--muted)]">{folder.name}</small>
-              )}
+              {waiting ? <small className="block truncate warm">Нужно разрешение</small> : null}
             </span>
           </button>
           <button className="icon more" title="Действия с чатом" onClick={() => set('menu')}>
@@ -133,24 +127,14 @@ function Row({ row }: { row: Session }) {
     </div>
   )
 }
-export function Sidebar({ hide }: { hide: () => void }) {
+export function Sidebar() {
   const { sessions, create } = useSessions(),
-    { accounts, login } = useAccounts(),
     open = useSettings((s) => s.open)
-  const active = accounts.find((a) => a.enabled && a.status === 'ok')
   return (
     <aside>
-      <div className="brand">
-        <img src="/brand.svg" alt="" width={28} />
-        Burmalda <span>AI Code</span>
-        <button className="icon ml-auto" title="Свернуть панель" onClick={hide}>
-          <PanelLeft />
-        </button>
-      </div>
-      <WorkspacePicker />
       <button className="new" onClick={create}>
         <SquarePen />
-        Новый чат<kbd>Ctrl + N</kbd>
+        Новый чат<kbd>Ctrl N</kbd>
       </button>
       <h3>Чаты</h3>
       <div className="history">
@@ -166,16 +150,7 @@ export function Sidebar({ hide }: { hide: () => void }) {
       <footer>
         <button className="row" onClick={() => open('general')}>
           <Settings2 />
-          Настройки<kbd>Ctrl + ,</kbd>
-        </button>
-        <button
-          className="row profile"
-          onClick={() => (accounts.length ? open('accounts') : login())}
-        >
-          <span className="avatar">{active ? active.email[0].toUpperCase() : <UserRound />}</span>
-          <span className="truncate">
-            {active?.email ?? (accounts.length ? 'Аккаунты' : 'Войти в ChatGPT')}
-          </span>
+          Настройки<kbd>Ctrl ,</kbd>
         </button>
       </footer>
     </aside>

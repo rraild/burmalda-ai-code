@@ -1,4 +1,5 @@
-import { Box, Check, ChevronDown, Gauge, RotateCcw } from 'lucide-react'
+import { Box, Check, ChevronDown } from 'lucide-react'
+import { useId } from 'react'
 import type { Model } from '../lib/types'
 import { Popover } from './Popover'
 import { useSettings } from '../stores/settingsStore'
@@ -20,8 +21,7 @@ export function ModelPicker({
   const current = models.find((m) => m.id === model)
   return (
     <Popover
-      list
-      label="Модель"
+      label={'Модель: ' + (current?.name ?? modelName(model))}
       disabled={disabled}
       className="model"
       trigger={
@@ -76,7 +76,8 @@ export function EffortPicker({
   disabled?: boolean
 }) {
   const item = useSettings((s) => s.models.find((m) => m.id === model))
-  const supported = item?.levels ?? ['low', 'medium', 'high', 'xhigh']
+  const group = useId()
+  const supported = item?.levels.length ? item.levels : ['low', 'medium', 'high', 'xhigh']
   const rank = (s: string) => Object.keys(levels).indexOf(s)
   const closest = (choice: string) =>
     supported.reduce((a, b) =>
@@ -85,74 +86,50 @@ export function EffortPicker({
   const max = supported[supported.length - 1]
   const infinite = value === 'infinity'
   const level = infinite ? max : closest(value)
-  const steps = supported.slice(0, 5)
-  const index = infinite ? 4 : Math.min(4, supported.indexOf(level))
-  const caption = levels[level]
+  const steps = Array.from({ length: 5 }, (_, i) => supported[i])
+  // Keep a saved higher level visible even when the catalog changes.
+  if (!infinite && !steps.includes(level)) steps[4] = level
+  steps.push('infinity')
+  const index = steps.indexOf(infinite ? 'infinity' : level)
   return (
-    <Popover
+    <div
       className="effort"
-      label={'Мощность рассуждений: ' + caption}
-      disabled={disabled}
-      trigger={
-        <>
-          <Gauge />
-          <span>{infinite ? '∞' : caption}</span>
-        </>
-      }
+      role="radiogroup"
+      aria-label="Мощность рассуждений"
+      onKeyDown={(e) => {
+        if (e.key !== 'Home' && e.key !== 'End') return
+        e.preventDefault()
+        const inputs = e.currentTarget.querySelectorAll<HTMLInputElement>('input:enabled')
+        const next = inputs[e.key === 'Home' ? 0 : inputs.length - 1]
+        next?.focus()
+        next?.click()
+      }}
     >
-      {() => (
-        <>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <strong>
-                {infinite ? '∞ · ' : ''}
-                {caption}
-              </strong>
-              <div className="text-xs text-[var(--muted)]">
-                {item?.name ?? modelName(model)} · {level}
-              </div>
-            </div>
-            <button title="Сбросить до средней" onClick={() => select('medium')}>
-              <RotateCcw />
-              Сбросить
-            </button>
-          </div>
-          <div className="scale">
-            <div className="track">
-              <div className="fill" style={{ width: index * 25 + '%' }} />
-              {[0, 1, 2, 3, 4].map((i) => (
-                <i
-                  key={i}
-                  title={steps[i] ? levels[steps[i]] : 'Не поддерживается'}
-                  className={i <= index ? 'lit' : steps[i] ? '' : 'unavailable'}
-                />
-              ))}
-              <b style={{ left: index * 25 + '%' }} />
-              <input
-                type="range"
-                aria-label="Уровень рассуждений"
-                aria-valuetext={caption}
-                min={0}
-                max={steps.length - 1}
-                value={Math.min(index, steps.length - 1)}
-                style={{ width: `calc(${(steps.length - 1) * 25}% + 16px)` }}
-                onPointerDown={() => {
-                  if (infinite) select(steps[steps.length - 1])
-                }}
-                onChange={(e) => select(steps[e.target.valueAsNumber])}
-              />
-            </div>
-            <button
-              className="infinite"
-              title={'Максимум модели: ' + max}
-              aria-pressed={infinite}
-              onClick={() => select(infinite ? 'medium' : 'infinity')}
-            >
-              ∞
-            </button>
-          </div>
-        </>
-      )}
-    </Popover>
+      <span
+        className="lens"
+        aria-hidden="true"
+        style={{ transform: `translateX(${index * 100}%)` }}
+      />
+      {steps.map((step, i) => {
+        const caption = !step
+          ? 'Не поддерживается'
+          : step === 'infinity'
+            ? `Максимум модели · ${max}`
+            : `${levels[step]} · ${step}`
+        return (
+          <label key={i} title={caption}>
+            <input
+              type="radio"
+              name={group}
+              aria-label={caption}
+              checked={index === i}
+              disabled={disabled || !step}
+              onChange={() => select(step)}
+            />
+            <span>{i === 5 ? '∞' : i + 1}</span>
+          </label>
+        )
+      })}
+    </div>
   )
 }

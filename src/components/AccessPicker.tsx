@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Shield, ShieldCheck, ShieldAlert, Check } from 'lucide-react'
+import { Shield, ShieldCheck, ShieldAlert, Check, ChevronDown } from 'lucide-react'
 import type { Access, AgentEvent } from '../lib/types'
 import { call } from '../lib/ipc'
 import { useChat, notify } from '../stores/chatStore'
@@ -41,7 +41,6 @@ export function AccessPicker({
   return (
     <>
       <Popover
-        list
         className="access"
         label={'Доступ: ' + name}
         disabled={disabled}
@@ -49,6 +48,7 @@ export function AccessPicker({
           <>
             <Icon className={value === 'full' ? 'warm' : ''} />
             <span>{defaults ? name : brief}</span>
+            <ChevronDown />
           </>
         }
       >

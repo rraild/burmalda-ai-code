@@ -62,7 +62,7 @@ export function Composer({
           }}
         />
         <VoicePreview />
-        <div className="flex items-center gap-2">
+        <div className="composer-actions">
           <ModelPicker {...{ model, models, select }} />
           <EffortPicker model={model} value={effort} select={(v) => select(model, v)} />
           <AccessPicker
