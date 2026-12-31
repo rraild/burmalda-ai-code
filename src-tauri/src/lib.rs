@@ -9,6 +9,7 @@ mod events;
 mod llm;
 mod pool;
 mod tools;
+mod undo;
 mod voice;
 use commands::*;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -120,6 +121,8 @@ pub fn run() {
             settings_get,
             settings_set,
             send_message,
+            undo_info,
+            undo_turn,
             queue_send,
             queue_delete,
             queue_edit,

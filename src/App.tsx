@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
 import { Sidebar } from './components/Sidebar'
 import { ChatView, Header } from './components/ChatView'
@@ -22,8 +22,14 @@ export default function App() {
   const tab = useSettings((s) => s.tab)
   const sessionId = useSessions((s) => s.id)
   const question = useChat((s) => s.chats[sessionId]?.question)
+  const shownSession = useRef('')
   useEffect(() => {
-    if (innerWidth < 820) toggle(false)
+    const previous = shownSession.current
+    shownSession.current = sessionId
+    // Close the mobile sidebar only when the user actually switches chats. The
+    // first session id arrives after startup and must not close a sidebar that
+    // was already opened.
+    if (previous && sessionId && previous !== sessionId && innerWidth < 820) toggle(false)
   }, [sessionId])
   useEffect(() => {
     const query = matchMedia('(prefers-color-scheme: light)')

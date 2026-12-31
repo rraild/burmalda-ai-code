@@ -226,6 +226,11 @@ fn patch_paths(patch: &str) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+// Target paths of a patch, used for permission checks and undo journaling.
+pub fn paths(patch: &str) -> Result<Vec<String>> {
+    patch_paths(patch)
+}
+
 // Used by Auto access checks before the patch is allowed without a prompt.
 pub fn in_workspace(root: &Path, patch: &str) -> bool {
     let Ok(paths) = patch_paths(patch) else {

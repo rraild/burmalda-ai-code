@@ -1,8 +1,12 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { blank, useChat } from '../stores/chatStore'
 import { MessageItem } from './MessageItem'
+import { UndoBar } from './UndoBar'
 export function MessageList({ id, children }: { id: string; children: ReactNode }) {
-  const { messages, run, pending } = useChat((s) => s.chats[id] ?? blank)
+  const { messages, run, pending, undo } = useChat((s) => s.chats[id] ?? blank)
+  // The undo bar appears after its state loads, which can be after the initial
+  // scroll to the latest message, so it counts as new content for auto-follow.
+  const undoKey = undo?.runId ? `${undo.runId}:${undo.files.length}` : ''
   const area = useRef<HTMLElement>(null),
     follow = useRef(true)
   useLayoutEffect(() => {
@@ -16,7 +20,7 @@ export function MessageList({ id, children }: { id: string; children: ReactNode 
   }, [id])
   useLayoutEffect(() => {
     if (follow.current) area.current!.scrollTop = area.current!.scrollHeight
-  }, [messages])
+  }, [messages, undoKey])
   return (
     <section
       className="messages"
@@ -38,6 +42,7 @@ export function MessageList({ id, children }: { id: string; children: ReactNode 
               Работаю…
             </div>
           )}
+          <UndoBar id={id} />
         </div>
       ) : (
         children

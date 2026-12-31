@@ -9,7 +9,10 @@ use crate::attachments;
 use access::Access;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 use tokio_util::sync::CancellationToken;
 
 pub fn schemas() -> Vec<Value> {
@@ -231,6 +234,39 @@ impl Output {
         }
     }
 }
+// Files a modifying tool is about to touch, resolved the same way the tool
+// itself resolves them. Used to snapshot originals before the call.
+pub(crate) fn mutation_targets(
+    root: &Path,
+    name: &str,
+    args: &Value,
+    mode: Access,
+) -> Result<Vec<(String, PathBuf)>> {
+    let paths: Vec<String> = match name {
+        "write_file" | "edit_file" => vec![arg(args, "path")?.to_owned()],
+        "apply_patch" => patch::paths(arg(args, "patch")?)?,
+        _ => return Ok(vec![]),
+    };
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+    for path in paths {
+        let target = fs::target(root, &path, mode)?;
+        if !seen.insert(target.clone()) {
+            continue;
+        }
+        let display = match target.strip_prefix(root) {
+            Ok(relative) if !relative.as_os_str().is_empty() => relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+            _ => target.to_string_lossy().to_string(),
+        };
+        targets.push((display, target));
+    }
+    Ok(targets)
+}
+
 fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key]
         .as_str()

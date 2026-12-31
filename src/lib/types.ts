@@ -95,6 +95,24 @@ export interface ToolImage {
   dataUrl: string
   name?: string
 }
+export interface UndoFile {
+  path: string
+  change: 'created' | 'modified' | 'deleted'
+  conflict: boolean
+}
+export interface UndoInfo {
+  runId?: string | null
+  files: UndoFile[]
+}
+export interface UndoSkipped {
+  path: string
+  reason: string
+}
+export interface UndoResult {
+  reverted: string[]
+  skipped: UndoSkipped[]
+  info: UndoInfo
+}
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
 export type TodoPriority = 'high' | 'medium' | 'low'
 export interface Todo {

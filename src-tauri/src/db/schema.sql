@@ -37,3 +37,15 @@ CREATE TABLE IF NOT EXISTS session_context(
   session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
   tokens INTEGER NOT NULL DEFAULT 0, limit_tokens INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS file_undo(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  target TEXT NOT NULL,
+  original BLOB,
+  final BLOB,
+  created_at INTEGER NOT NULL,
+  UNIQUE(run_id, target)
+);
+CREATE INDEX IF NOT EXISTS by_session_undo ON file_undo(session_id, id);

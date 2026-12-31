@@ -415,10 +415,18 @@ pub(crate) async fn run_loop(
                     } else {
                         tools::access::Access::Ask
                     };
-                    tools::run(root, name, &args, stop, scope, |chunk| {
+                    // Journal the pre-change state of files this tool may touch
+                    // so the turn can be undone later, including child agents.
+                    let capture =
+                        crate::undo::prepare(&e.session, &e.run, root, name, &args, scope);
+                    let result = tools::run(root, name, &args, stop, scope, |chunk| {
                         e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
                     })
-                    .await
+                    .await;
+                    if let Some(capture) = capture {
+                        crate::undo::commit(&state.db, capture);
+                    }
+                    result
                 }
             };
             let mut end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});

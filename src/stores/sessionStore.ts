@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Message, Part, Session, Todo, Workspace } from '../lib/types'
+import type { Message, Part, Session, Todo, UndoInfo, Workspace } from '../lib/types'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
 import { notify, useChat } from './chatStore'
@@ -143,13 +143,15 @@ export const useSessions = create<Sessions>((set, get) => ({
     })
     try {
       const cached = useChat.getState().chats[id]
-      const [loaded, todos, context] = await Promise.all([
+      const [loaded, todos, context, undo] = await Promise.all([
         cached ? null : call<Message[]>('sessions_messages', { sessionId: id }),
         call<Todo[]>('todos_list', { sessionId: id }).catch(() => cached?.todos ?? []),
         call<StoredContext>('context_get', { sessionId: id }).catch(() => null),
+        call<UndoInfo>('undo_info', { sessionId: id }).catch(() => null),
       ])
       handleTodos(id, todos)
       handleContext(id, context)
+      if (undo) useChat.getState().patch(id, { undo })
       if (loaded) {
         const merged = merge(loaded)
         useChat.getState().patch(id, {
