@@ -1,19 +1,27 @@
 import { create } from 'zustand'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
-import type { AgentEvent, Attachment, Message, Part } from '../lib/types'
+import type { AgentEvent, Attachment, Message, Part, QuestionAnswer, Todo } from '../lib/types'
 
 type Chat = {
   messages: Message[]
   queue: Message[]
   attachments: Attachment[]
+  todos: Todo[]
   run?: string
   draft: string
   tokens?: number
   pending?: boolean
   approval?: AgentEvent
+  question?: AgentEvent
 }
-export const blank: Chat = { messages: [], queue: [], draft: '', attachments: [] }
+export const blank: Chat = {
+  messages: [],
+  queue: [],
+  draft: '',
+  attachments: [],
+  todos: [],
+}
 interface Chats {
   chats: Record<string, Chat>
   notice: string
@@ -26,6 +34,11 @@ interface Chats {
   queueSend: (id: string, messageId: string) => Promise<void>
   queueDelete: (id: string, messageId: string) => Promise<void>
   queueEdit: (id: string, messageId: string, text: string) => Promise<boolean>
+  answerQuestion: (
+    id: string,
+    requestId: string,
+    answers: QuestionAnswer[] | null,
+  ) => Promise<void>
 }
 let timer: number
 function message(role: Message['role'], parts: Part[]): Message {
@@ -180,11 +193,17 @@ export const useChat = create<Chats>((set, get) => ({
       return false
     }
   },
+  async answerQuestion(id, requestId, answers) {
+    await call('answer_question', { requestId, answers })
+    const chat = get().chats[id]
+    if (chat?.question?.requestId === requestId) get().patch(id, { question: undefined })
+  },
   event(e) {
     const id = e.sessionId,
       chat = get().chats[id]
     if (!chat) return
     const update = (data: Partial<Chat>) => get().patch(id, data)
+    if (e.type === 'todo_update') return update({ todos: e.todos ?? [] })
     if (e.type === 'run_started') {
       let messages = chat.messages
       let queue = chat.queue ?? []
@@ -213,6 +232,7 @@ export const useChat = create<Chats>((set, get) => ({
     }
     if (chat.run !== e.runId) return
     if (e.type === 'approval') return update({ approval: e })
+    if (e.type === 'question') return update({ question: e })
     if (e.type === 'usage') return update({ tokens: e.usage?.total_tokens })
     if (e.type === 'account_switch')
       return get().notify(`${e.reason} на ${e.fromEmail} — переключение на ${e.toEmail}`)
@@ -260,7 +280,7 @@ export const useChat = create<Chats>((set, get) => ({
           get().notify(e.error)
         }
         if (e.status === 'cancelled') parts.push({ type: 'error', text: 'Генерация остановлена' })
-        update({ run: undefined, pending: false, approval: undefined })
+        update({ run: undefined, pending: false, approval: undefined, question: undefined })
         break
       default:
         return

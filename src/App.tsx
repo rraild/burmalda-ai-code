@@ -6,6 +6,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { OAuthDialog } from './components/OAuthDialog'
 import { UpdateDialog } from './components/UpdateDialog'
 import { Lightbox } from './components/Lightbox'
+import { QuestionDialog } from './components/QuestionDialog'
 import { useUpdates } from './stores/updateStore'
 import { cancel, notify, useChat } from './stores/chatStore'
 import { useAccounts } from './stores/accountStore'
@@ -19,6 +20,7 @@ export default function App() {
     theme = useSettings((s) => s.value.theme)
   const tab = useSettings((s) => s.tab)
   const sessionId = useSessions((s) => s.id)
+  const question = useChat((s) => s.chats[sessionId]?.question)
   useEffect(() => {
     if (innerWidth < 820) toggle(false)
   }, [sessionId])
@@ -110,6 +112,9 @@ export default function App() {
       <OAuthDialog />
       <UpdateDialog />
       <Lightbox />
+      {question && (
+        <QuestionDialog key={question.requestId} sessionId={sessionId} event={question} />
+      )}
       {tab ? (
         <SettingsModal />
       ) : (

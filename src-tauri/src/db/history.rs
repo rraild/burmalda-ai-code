@@ -482,6 +482,28 @@ impl Db {
     pub fn messages(&self, session: &str) -> Result<Vec<Message>> {
         self.read(session, false)
     }
+    // The plan is a single JSON array per chat, replaced as a whole by todowrite.
+    pub fn todos(&self, session: &str) -> Result<Vec<Value>> {
+        let raw: Option<String> = self
+            .conn()?
+            .query_row(
+                "SELECT data FROM todos WHERE session_id=?",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|data| serde_json::from_str(&data).ok())
+            .unwrap_or_default())
+    }
+    pub fn save_todos(&self, session: &str, todos: &[Value]) -> Result<()> {
+        self.conn()?.execute(
+            "INSERT INTO todos(session_id,data,updated_at) VALUES(?,?,?)
+             ON CONFLICT(session_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at",
+            params![session, serde_json::to_string(todos)?, now()],
+        )?;
+        Ok(())
+    }
     // Queued messages are not part of the model context until they are sent.
     pub fn input(&self, session: &str, store: &attachments::Store) -> Result<Vec<Value>> {
         let mut items = vec![];

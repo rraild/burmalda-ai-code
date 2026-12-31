@@ -23,6 +23,7 @@ import { AccessPicker, Approval } from './AccessPicker'
 import { blank, cancel, useChat } from '../stores/chatStore'
 import { ModelMenu } from './ModelPicker'
 import { QueuePanel } from './QueuePanel'
+import { PlanPanel } from './PlanPanel'
 import { AttachmentThumb } from './AttachmentThumb'
 import { useSessions } from '../stores/sessionStore'
 import type { Attachment, ImportResult, Model } from '../lib/types'
@@ -197,6 +198,7 @@ export function Composer({
   return (
     <div className="composer-wrap">
       {approval && <Approval key={approval.requestId} event={approval} />}
+      <PlanPanel key={id} id={id} />
       <QueuePanel id={id} disabled={disabled} />
       <div className="composer column" onPaste={onPaste}>
         {files.length > 0 && (

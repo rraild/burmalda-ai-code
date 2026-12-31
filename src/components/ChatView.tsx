@@ -1,4 +1,4 @@
-import { PanelLeft, Square, ShieldQuestion, ArrowRight } from 'lucide-react'
+import { PanelLeft, Square, ShieldQuestion, MessageCircleQuestion, ArrowRight } from 'lucide-react'
 import { EmptyState } from './EmptyState'
 import { AccountPill } from './AccountsTab'
 import { useAccounts } from '../stores/accountStore'
@@ -11,13 +11,20 @@ import { WorkspacePicker } from './WorkspacePicker'
 
 function PendingApproval() {
   const { id, sessions, activate } = useSessions()
-  const waiting = useChat((s) => sessions.find((row) => row.id !== id && s.chats[row.id]?.approval))
+  const waiting = useChat((s) =>
+    sessions.find((row) => row.id !== id && (s.chats[row.id]?.approval || s.chats[row.id]?.question)),
+  )
+  const asking = useChat((s) =>
+    waiting ? !s.chats[waiting.id]?.approval && !!s.chats[waiting.id]?.question : false,
+  )
   if (!waiting) return null
   return (
     <div role="status" className="flex justify-center px-4 pt-2">
       <button className="max-w-full bg-[var(--tint)]" onClick={() => activate(waiting.id)}>
-        <ShieldQuestion className="warm" />
-        <span className="truncate">Нужно разрешение: {waiting.title}</span>
+        {asking ? <MessageCircleQuestion className="warm" /> : <ShieldQuestion className="warm" />}
+        <span className="truncate">
+          {asking ? 'Нужен ответ' : 'Нужно разрешение'}: {waiting.title}
+        </span>
         <ArrowRight />
       </button>
     </div>

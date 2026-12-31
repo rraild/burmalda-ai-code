@@ -7,6 +7,8 @@ import {
   Terminal,
   FilePenLine,
   Globe,
+  ListTodo,
+  MessageCircleQuestion,
 } from 'lucide-react'
 import type { Tool } from '../lib/types'
 import { memo, useLayoutEffect, useRef } from 'react'
@@ -18,6 +20,9 @@ const labels: Record<string, string> = {
   apply_patch: 'Патч',
   webfetch: 'Загрузка страницы',
   skill: 'Навык',
+  todowrite: 'План: обновить',
+  todoread: 'План: чтение',
+  question: 'Вопрос пользователю',
   list_dir: 'Список файлов',
   bash: 'Терминал',
   grep: 'Поиск',
@@ -33,6 +38,29 @@ const labels: Record<string, string> = {
   browser_back: 'Браузер: назад',
   browser_close: 'Браузер: закрыть',
   browser_eval: 'Браузер: JavaScript',
+}
+function summary(t: Tool): string {
+  const args = t.args ?? {}
+  if (t.name === 'todowrite')
+    return Array.isArray(args.todos) ? `задач: ${args.todos.length}` : '.'
+  if (t.name === 'todoread') return 'текущий план'
+  if (t.name === 'question') {
+    if (!Array.isArray(args.questions)) return '.'
+    const first = args.questions[0] as { question?: unknown } | undefined
+    return String(first?.question ?? `вопросов: ${args.questions.length}`)
+  }
+  return String(
+    args.command ??
+      args.url ??
+      args.pattern ??
+      args.path ??
+      args.name ??
+      (args.patch ? String(args.patch).split('\n')[0] : undefined) ??
+      args.ref ??
+      args.selector ??
+      args.expression ??
+      '.',
+  )
 }
 export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
   const terminal = useRef<HTMLPreElement>(null),
@@ -53,7 +81,11 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
             ? FolderTree
             : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
               ? FilePenLine
-              : Search
+              : t.name === 'todowrite' || t.name === 'todoread'
+                ? ListTodo
+                : t.name === 'question'
+                  ? MessageCircleQuestion
+                  : Search
   return (
     <details
       className={'tool ' + (t.isError ? 'failed' : '')}
@@ -62,20 +94,7 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
       <summary>
         <Symbol className={t.running ? 'animate-spin' : ''} />
         {labels[t.name] ?? t.name}
-        <code className="truncate">
-          {String(
-            t.args?.command ??
-              t.args?.url ??
-              t.args?.pattern ??
-              t.args?.path ??
-              t.args?.name ??
-              (t.args?.patch ? String(t.args.patch).split('\n')[0] : undefined) ??
-              t.args?.ref ??
-              t.args?.selector ??
-              t.args?.expression ??
-              '.',
-          )}
-        </code>
+        <code className="truncate">{summary(t)}</code>
         <ChevronRight className="ml-auto" />
       </summary>
       {t.name === 'bash' && <pre className="command">$ {String(t.args?.command ?? '')}</pre>}

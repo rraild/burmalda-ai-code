@@ -55,6 +55,67 @@ pub fn schemas() -> Vec<Value> {
             &["name"],
         ),
         tool(
+            "todowrite",
+            "Replace the task plan for this chat and show it in the plan panel. Use it for multi-step work and update statuses as you go. At most 50 items.",
+            json!({
+                "todos": {
+                    "type": "array",
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": s,
+                            "content": s,
+                            "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"]},
+                            "priority": {"type": "string", "enum": ["high", "medium", "low"]}
+                        },
+                        "required": ["content", "status"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            &["todos"],
+        ),
+        tool(
+            "todoread",
+            "Read the current task plan of this chat.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "question",
+            "Ask the user one or more multiple-choice questions and wait for the answers. Use it only when you cannot continue without the user's decision. Each question needs 2-8 options with a label and optional description; multiple allows selecting several options; the user can also type a custom answer.",
+            json!({
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "header": s,
+                            "question": s,
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 8,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"label": s, "description": s},
+                                    "required": ["label"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "multiple": b
+                        },
+                        "required": ["question", "options"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            &["questions"],
+        ),
+        tool(
             "read_file",
             "Read a UTF-8 file, with 1-based line numbers. Default limit: 2000. PNG, JPEG, WebP and GIF images are returned as image content.",
             json!({"path":s,"offset":n,"limit":n}),

@@ -129,6 +129,14 @@ pub async fn run(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
+            } else if name == "question" {
+                // Asking the user only reads their decision; it never needs a
+                // permission prompt and is handled before the access checks.
+                state.ask(e, &args, stop).await
+            } else if name == "todowrite" {
+                crate::agent::todos::write(state, e, &args)
+            } else if name == "todoread" {
+                crate::agent::todos::read(state, e)
             } else if is_browser(name) {
                 let approver = if options.access == tools::access::Access::Ask {
                     Some(crate::browser::Approver::backend(

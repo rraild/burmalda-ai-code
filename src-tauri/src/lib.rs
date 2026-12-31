@@ -20,6 +20,8 @@ use voice::{voice_cancel, voice_start, voice_stop};
 struct Backend {
     catalog: Mutex<Vec<llm::catalog::Model>>,
     approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<tools::access::Decision>>>,
+    // Open `question` tool calls wait for the user's answers in the UI modal.
+    questions: Mutex<HashMap<String, agent::question::Pending>>,
     grants: Mutex<HashMap<String, std::collections::HashSet<[u8; 32]>>>,
     runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     db: db::Db,
@@ -61,6 +63,7 @@ pub fn run() {
             app.manage(Backend {
                 catalog: Default::default(),
                 approvals: Default::default(),
+                questions: Default::default(),
                 grants: Default::default(),
                 runs: Mutex::default(),
                 db,
@@ -96,6 +99,8 @@ pub fn run() {
             voice_stop,
             voice_cancel,
             approve_command,
+            answer_question,
+            todos_list,
             workspace_pick,
             workspace_add,
             workspace_list,

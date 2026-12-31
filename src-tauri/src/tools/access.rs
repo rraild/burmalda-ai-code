@@ -57,17 +57,16 @@ impl Access {
         }
     }
     pub fn permits(self, root: &Path, name: &str, args: &Value) -> bool {
-        // Meta tools that only return instructions never modify anything and do
-        // not need a confirmation in any mode.
-        if name == "skill" {
+        // Meta tools never touch files or the network: skill reads bundled
+        // instructions, todos only change this chat's plan, question asks the
+        // user for a decision. None of them needs a permission prompt.
+        if matches!(name, "skill" | "todoread" | "todowrite" | "question") {
             return true;
         }
         match self {
             Self::Ask => false,
             Self::Full => true,
             Self::Auto => match name {
-                // Reading a skill only returns bundled instructions; it has no side effects.
-                "skill" => true,
                 "bash" => {
                     let cwd_ok = match args.get("cwd").and_then(Value::as_str) {
                         None | Some("") => true,
@@ -173,5 +172,19 @@ mod tests {
         assert!(!Access::Auto.permits(&root, "webfetch", &fetch));
         assert!(!Access::Ask.permits(&root, "webfetch", &fetch));
         assert!(Access::Full.permits(&root, "webfetch", &fetch));
+        let todo = json!({"todos":[{"content":"a","status":"pending"}]});
+        let question = json!({"questions":[{"question":"q","options":["a","b"]}]});
+        for name in ["skill", "todoread", "todowrite", "question"] {
+            let args = if name == "todowrite" {
+                &todo
+            } else if name == "question" {
+                &question
+            } else {
+                &json!({"name":"review"})
+            };
+            for access in [Access::Ask, Access::Auto, Access::Full] {
+                assert!(access.permits(&root, name, args), "{name}");
+            }
+        }
     }
 }
