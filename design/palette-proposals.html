@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Палитры · Burmalda AI Code v3</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font: 15px/1.5 'Manrope Variable', 'Segoe UI', system-ui, sans-serif;
+        color: #f4f5f7;
+        background: #0c0c0e;
+        --muted: #a6a6b1;
+        --stroke: #ffffff21;
+        --spring: cubic-bezier(.21, 1.32, .42, 1);
+      }
+      * { box-sizing: border-box }
+      body { margin: auto; max-width: 1580px; padding: clamp(14px, 3.6vw, 60px); }
+      h1, h2, p { margin: 0 }
+      button, input { font: inherit; color: inherit; background: none; border: 0; padding: 0 }
+      button, label { cursor: pointer }
+      :focus-visible { outline: 2px solid currentColor; outline-offset: 3px }
+      button { transition: background-color .2s, transform .25s var(--spring) }
+      button:active { transform: scale(.96) }
+      .row, button { display: flex; align-items: center; gap: .65em }
+      .push { margin-left: auto }
+      .icon { width: 1.32em; height: 1.32em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none }
+      .mark { width: 1.85em; height: 1.85em; flex: none; color: var(--accent, #f2f4f8) }
+      .brand { font-size: 15px; font-weight: 650; letter-spacing: -.035em }
+      .version, .num, code, .file { font-family: 'Cascadia Mono', Consolas, monospace }
+      .version { color: var(--muted); border-left: 1px solid var(--stroke); margin-left: 5px; padding-left: 15px; font-size: 12px; letter-spacing: .04em }
+      .intro { margin: 26px 0 22px }
+      h1 { font-size: clamp(30px, 3vw, 44px); font-weight: 620; letter-spacing: -.04em; line-height: 1.2 }
+      .intro p { color: var(--muted); max-width: 68ch; margin-top: 9px }
+      nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 32px }
+      nav button, .expand { border-radius: 30px; border: 1px solid var(--stroke); padding: 8px 15px; font-weight: 550; font-size: 13px; color: #d5d5db; background: #18181b }
+      nav button:hover, .expand:hover { background-color: #2a2a30 }
+      nav [aria-pressed=true] { color: #111114; background: #eeeef2; border-color: transparent }
+      nav [aria-pressed=true]:hover { background-color: #fff }
+      .dot { background: var(--accent); width: .82em; height: .82em; border-radius: 50%; box-shadow: 0 0 0 1px #0002 }
+      main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 48px 32px; align-items: start }
+      main.solo { grid-template-columns: minmax(0, 1060px); justify-content: center }
+      section { container-type: inline-size; --tint: color-mix(in srgb, var(--accent) 12%, transparent) }
+      .heading { margin-bottom: 14px; gap: 12px }
+      h2 { font-size: clamp(19px, 3.5cqw, 25px); font-weight: 600; letter-spacing: -.03em }
+      .num { color: var(--accent); font-size: 14px; letter-spacing: .04em }
+      .expand { margin-left: auto; background: transparent; padding: 7px 12px; font-size: 12px }
+      .app {
+        display: grid;
+        grid-template-columns: 26% minmax(0, 1fr);
+        font-size: clamp(11px, 1.85cqw, 15px);
+        color: var(--text);
+        background: radial-gradient(ellipse at 80% 110%, var(--tint), transparent 48%), var(--bg);
+        border: 1px solid var(--stroke);
+        box-shadow: 0 12px 30px #0002;
+        isolation: isolate;
+      }
+      .bar { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; border-bottom: 1px solid var(--stroke); background: var(--side); font-weight: 600 }
+      .logo { gap: .55em; font-weight: 700; letter-spacing: -.03em; padding: 1em }
+      .project { padding: .8em 1.3em; gap: .8em }
+      .project .icon:first-child, .answer .icon, .add { color: var(--accent) }
+      .soft { color: var(--muted); font-weight: 450 }
+      .avatar { color: var(--accent); background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); width: 2.4em; height: 2.4em; display: grid; place-items: center; border-radius: 50% }
+      aside { background: color-mix(in srgb, var(--side) 88%, transparent); border-right: 1px solid var(--stroke); display: flex; flex-direction: column; gap: .35em; padding: 1.25em .8em .8em; color: var(--muted) }
+      aside .row { padding: .72em .75em; border: 1px solid transparent; border-radius: .85em; font-weight: 500 }
+      .new-chat, .send { background: linear-gradient(#fff3, transparent 75%), var(--accent); color: var(--bg); border-radius: 2em; box-shadow: inset 0 1px #fffa, 0 4px 16px var(--tint); justify-content: center; font-weight: 650 }
+      .sub { padding: 1.7em .8em .4em; font-size: .85em; font-weight: 600 }
+      .current { background: var(--tint); border-color: color-mix(in srgb, var(--accent) 20%, transparent) !important; color: var(--accent) }
+      .settings { margin-top: auto }
+      .chat { min-width: 0; padding: 1.65em; display: flex; flex-direction: column; gap: 1.15em; font-weight: 450 }
+      .bubble { background: var(--tint); border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent); border-radius: 1.25em 1.25em .35em 1.25em; padding: .75em 1.2em; max-width: 90% }
+      .answer { margin-bottom: .48em; font-weight: 650 }
+      .answer time { font-size: .86em }
+      .tool { border: 1px solid var(--stroke); border-radius: 1.12em; overflow: hidden; background: color-mix(in srgb, var(--side) 70%, transparent) }
+      .file { font-size: .94em; border-bottom: 1px solid var(--stroke); padding: .75em 1em; gap: .85em }
+      .ok { color: var(--good) }
+      .removed { color: var(--bad) }
+      .plot { padding: .85em 1.15em .65em; color: var(--accent) }
+      .plot strong { font-size: 1.35em; color: var(--text); letter-spacing: -.04em }
+      .plot .row { font-size: .9em }
+      .chart { display: block; width: 100%; height: 5.2em }
+      .week { justify-content: space-between; font-size: .8em; padding-inline: .2em; font-variant-numeric: tabular-nums }
+      .week b { color: var(--accent) }
+      .composer { margin-top: .3em; border-radius: 1.5em; border: 1px solid #ffffff35; background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(16px) saturate(140%); box-shadow: 0 8px 24px #0003; padding: 1em; transition: border-color .18s }
+      .composer:focus-within { border-color: var(--accent) }
+      .draft { display: block; width: 100%; outline: 0; caret-color: var(--accent); margin: .1em 0 1.3em; padding: 0 .3em }
+      .draft::placeholder { color: var(--muted) }
+      .tools { gap: .66em; flex-wrap: wrap }
+      .tools > * { height: 2.65em }
+      .drop, .power, .send, .round { display: flex; align-items: center; justify-content: center; border-radius: 5em }
+      .round, .send { width: 2.65em; flex: none }
+      .drop, .round, .power { background: #fff1; border: 1px solid var(--stroke); box-shadow: inset 0 .08em .12em #ffffff12, 0 .15em .35em #0001 }
+      .drop { padding-inline: .78em; gap: .4em; font-weight: 550; position: relative }
+      .drop select { position: absolute; inset: 0; width: 100%; cursor: pointer; opacity: 0 }
+      .drop:focus-within, .power:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px }
+      .drop .icon:last-of-type { width: 1em }
+      .send .icon { stroke-width: 2.35; width: 1.55em; height: 1.55em }
+      .power { background: #0003; padding: .18em; min-width: 0 }
+      .scale { position: relative; display: flex; height: 100% }
+      .scale label { position: relative; display: grid; place-items: center; width: 1.95em; color: var(--muted); font-weight: 560 }
+      .scale label:last-child span { font-size: 1.5em; line-height: 1 }
+      .scale input { position: absolute; opacity: 0; margin: 0; cursor: pointer; width: 100%; height: 100% }
+      .scale :checked + span { color: var(--accent) }
+      .lens { position: absolute; inset: 0 auto 0 0; width: calc(100% / 6); transform: translateX(calc(var(--index, 2) * 100%)); transition: transform .32s var(--spring); border-radius: 2em; background: color-mix(in srgb, var(--accent) 22%, #ffffff08); border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent); box-shadow: inset 0 1px 2px #fff4, 0 2px 6px #0003 }
+      .swatches { margin-top: 16px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; font-size: 12px }
+      .sample { height: 26px; border-radius: 6px; border: 1px solid #ffffff24; margin-bottom: 6px }
+      .swatches span { color: #b9b9c4 }
+      code { display: block; color: #ededf2; font-size: 1em }
+      @media (max-width: 1160px) { main { grid-template-columns: minmax(0, 800px); justify-content: center } body { max-width: 880px } }
+      @container (max-width: 580px) {
+        .app { grid-template-columns: 24% minmax(0,1fr) }
+        .chat { padding: 1em }
+        aside { padding: .85em .5em }
+        .logo { padding: .65em }
+        .long { display: none }
+        .scale label { width: 1.7em }
+        .swatches { font-size: 11px }
+      }
+      @container (max-width: 495px) {
+        .app { grid-template-columns: 46px minmax(0,1fr); font-size: 12px }
+        aside .row { justify-content: center; padding: .65em 0 }
+        aside span, .logo span, .project .soft { display: none }
+        .logo { justify-content: center }
+        .project { padding: .6em 1em }
+        .tools { gap: .55em }
+        .power { order: 5; flex: auto; min-width: 100% }
+        .scale { width: 100% }
+        .scale label { flex: 1 }
+        .swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px }
+        .sample { height: 21px; margin-bottom: 2px }
+        .heading { gap: 8px }
+        .expand { font-size: 11px; padding: 6px 9px }
+      }
+      @container (max-width: 355px) {
+        .chat { padding: .8em }
+        .tools .mic, .expand span, .file .icon:last-child { display: none }
+        .composer { padding: .75em }
+        .project { padding: .6em }
+      }
+      @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+      @media (prefers-reduced-transparency: reduce) { .composer { backdrop-filter: none; background: var(--panel) } }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+      <symbol id="brand" viewBox="0 0 64 64" fill="currentColor">
+        <path d="M9 6h30c18 0 22 21 8 27 13 7 9 25-8 25H9l9-14h20c6 0 6-8 0-8H23l8-11h7c5 0 5-7 0-7H16z"/>
+        <path opacity=".72" d="M8 22l12 11L8 44l-6-6 6-5-6-5z"/>
+      </symbol>
+      <symbol id="folder" viewBox="0 0 24 24"><path d="M2 18V6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="chat" viewBox="0 0 24 24"><path d="M3 21v-15a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7Z"/></symbol>
+      <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+      <symbol id="box" viewBox="0 0 24 24"><path d="M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2c3 2 5 3 8 3v7c0 5-5 9-8 10-3-1-8-5-8-10V5c3 0 5-1 8-3Z"/></symbol>
+      <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></symbol>
+      <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7"/></symbol>
+      <symbol id="grid" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+    </svg>
+    <header>
+      <div class="brand row"><svg class="mark" aria-hidden="true"><use href="#brand"/></svg>Burmalda AI Code <span class="version">v3</span></div>
+      <div class="intro">
+        <h1>Палитры интерфейса</h1>
+        <p>Сравните шесть тем на одном диалоге. Выберите цвет для крупного просмотра или переключайте темы клавишами 1–6. Esc вернёт все варианты.</p>
+      </div>
+      <nav aria-label="Показать палитру"><button type="button" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Все</button></nav>
+    </header>
+    <main></main>
+    <noscript>Чтобы сравнить макеты, откройте страницу в браузере с включённым JavaScript.</noscript>
+    <script>
+      const palettes = [
+        // Название, фон, панель, стекло, акцент, успех, ошибка, текст, вторичный текст
+        ['Ледяной голубой', '#0A111A', '#101D2B', '#203447', '#7CDEFF', '#70E5C0', '#FF91AF', '#F1F9FF', '#ACBFD0'],
+        ['Изумруд',         '#091411', '#0F201B', '#1C3930', '#54E4A7', '#93EFBD', '#FF9DB9', '#EFFAF6', '#ACC5BA'],
+        ['Фиолетовый',      '#130F1C', '#1C172B', '#352B49', '#BE9AFF', '#7FE8CF', '#FF92C2', '#F7F3FF', '#C2B7D5'],
+        ['Электрик',        '#080F20', '#101A32', '#1E315B', '#709BFF', '#64E1D2', '#FF8EAD', '#F1F5FF', '#AEBDD9'],
+        ['Графит и бирюза', '#111416', '#191D20', '#282F33', '#69D5CF', '#8DE2BC', '#F89CAB', '#F1F6F6', '#B2BDBF'],
+        ['Сталь',           '#111214', '#1A1C20', '#2B2F36', '#CFD7E3', '#CADFD9', '#E1BAC9', '#F3F4F6', '#B6BBC5'],
+      ]
+      const tokens = ['bg', 'side', 'panel', 'accent', 'good', 'bad', 'text', 'muted']
+      const swatches = ['Фон', 'Панель', 'Стекло', 'Акцент', 'Успех', 'Ошибка']
+      const levels = ['Низкая', 'Средняя', 'Высокая', 'Очень высокая', 'Максимальная', 'Предел модели']
+      const main = document.querySelector('main')
+      const nav = document.querySelector('nav')
+      const icon = (id) => `<svg aria-hidden="true" class="${id === 'brand' ? 'mark' : 'icon'}"><use href="#${id}"/></svg>`
+      const preview = (n) => `
+        <div class="app" role="group" aria-label="Макет чата">
+          <div class="bar">
+            <div class="row logo">${icon('brand')}<span>Burmalda <span class="long">AI Code</span></span></div>
+            <div class="row project">
+              ${icon('folder')}<div>Burmalda AI Code <span class="soft">· папка по умолчанию</span></div>${icon('down')}
+              <div class="avatar push">В</div>
+            </div>
+          </div>
+          <aside>
+            <div class="row new-chat">${icon('plus')}<span>Новый чат</span></div>
+            <div class="row">${icon('search')}<span>Поиск</span></div>
+            <span class="sub">Сегодня</span>
+            <div class="row current">${icon('chat')}<span>Активность</span></div>
+            <div class="row">${icon('chat')}<span>Тесты API</span></div>
+            <div class="row">${icon('chat')}<span>Страница входа</span></div>
+            <div class="row settings">${icon('settings')}<span>Настройки</span></div>
+          </aside>
+          <div class="chat">
+            <div class="push bubble">Покажи активность за неделю на графике.</div>
+            <div>
+              <div class="row answer">${icon('box')} GPT-6.3 Astra <time class="soft">14:26</time></div>
+              Добавил график. В воскресенье было больше всего коммитов.
+            </div>
+            <div class="tool">
+              <div class="row file"><span class="ok row">${icon('check')}</span>Activity.tsx <span class="ok push">+24</span><span class="removed">−3</span>${icon('down')}</div>
+              <div class="plot">
+                <div class="row"><strong>128</strong> <span class="soft">коммитов</span><b class="push">+28%</b></div>
+                <svg class="chart" viewBox="0 0 382 64" preserveAspectRatio="none" aria-label="График за неделю" role="img">
+                  <defs>
+                    <linearGradient id="fill${n}" x2="0" y2="1">
+                      <stop stop-color="currentColor" stop-opacity=".38"/>
+                      <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+                    </linearGradient>
+                    <path id="line${n}" d="M8 50 C32 50 41 29 69 29 S109 40 130 40 S167 15 191 15 S232 32 252 32 S294 24 313 24 S348 8 374 8"/>
+                  </defs>
+                  <path d="M8 13h366M8 32h366M8 51h366" stroke="currentColor" opacity=".18" stroke-dasharray="3 4"/>
+                  <path d="M8 50 C32 50 41 29 69 29 S109 40 130 40 S167 15 191 15 S232 32 252 32 S294 24 313 24 S348 8 374 8 V64 H8Z" fill="url(#fill${n})"/>
+                  <use href="#line${n}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+                  <circle cx="374" cy="8" r="8" fill="currentColor" opacity=".22"/><circle cx="374" cy="8" r="3.8" fill="currentColor"/>
+                </svg>
+                <div class="row week soft"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><b>Вс</b></div>
+              </div>
+            </div>
+            <div class="composer">
+              <input class="draft" aria-label="Черновик в макете" placeholder="Опишите задачу…" value="Добавь фильтр по проектам" />
+              <div class="row tools">
+                <span class="round">${icon('plus')}</span>
+                <label class="drop">${icon('shield')}<span class="long">Авто</span>${icon('down')}
+                  <select aria-label="Доступ в макете"><option>Спрашивать</option><option selected>Авто</option><option>Полный</option></select>
+                </label>
+                <div class="power" role="radiogroup" aria-label="Мощность рассуждений">
+                  <div class="scale">
+                    <i class="lens"></i>
+                    ${levels.map((title, i) => `<label title="${title}"><input type="radio" name="effort${n}" aria-label="${title}" value="${i}" ${i === 2 ? 'checked' : ''}><span>${i === 5 ? '∞' : i + 1}</span></label>`).join('')}
+                  </div>
+                </div>
+                <span class="mic push row">${icon('mic')}</span>
+                <span class="send">${icon('send')}</span>
+              </div>
+            </div>
+          </div>
+        </div>`
+
+      palettes.forEach(([name, ...colors], i) => {
+        const n = i + 1
+        const button = document.createElement('button')
+        button.innerHTML = `<span class="dot" style="--accent:${colors[3]}"></span>${name}`
+        button.setAttribute('aria-pressed', 'false')
+        nav.append(button)
+        const section = document.createElement('section')
+        section.setAttribute('aria-labelledby', `title${n}`)
+        tokens.forEach((property, k) => section.style.setProperty(`--${property}`, colors[k]))
+        section.innerHTML = `
+          <div class="row heading">
+            <span class="num">0${n}</span><h2 id="title${n}">${name}</h2>
+            <button class="expand" aria-label="Увеличить: ${name}">${icon('expand')}<span>Увеличить</span></button>
+          </div>
+          ${preview(n)}
+          <div class="swatches">${swatches.map((label, k) => `
+            <div><div class="sample" style="background:${colors[k]}"></div><span>${label}</span><code>${colors[k]}</code></div>`).join('')}
+          </div>`
+        main.append(section)
+        section.querySelector('.expand').onclick = () => show(n, true)
+        section.querySelector('.scale').onchange = e => e.currentTarget.style.setProperty('--index', e.target.value)
+        section.querySelector('select').onchange = e => e.target.parentNode.querySelector('span').textContent = e.target.value
+      })
+      let active = 0
+      function show(n, fromSection = false) {
+        const last = active
+        active = n === active ? 0 : n
+        main.classList.toggle('solo', !!active)
+        Array.from(nav.children).forEach((button, i) => button.setAttribute('aria-pressed', active === i))
+        Array.from(main.children).forEach((section, i) => {
+          section.hidden = !!active && i + 1 !== active
+          const button = section.querySelector('.expand')
+          button.setAttribute('aria-label', active ? 'Все палитры' : `Увеличить: ${palettes[i][0]}`)
+          button.innerHTML = active ? `${icon('grid')}<span>Все палитры</span>` : `${icon('expand')}<span>Увеличить</span>`
+        })
+        if (fromSection && !active && last) {
+          main.children[last - 1].scrollIntoView({ block: 'center' })
+        } else {
+          nav.scrollIntoView({ block: 'nearest' })
+        }
+      }
+      Array.from(nav.children).forEach((button, i) => button.onclick = () => show(i))
+      document.addEventListener('keydown', e => {
+        if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.target.matches('input,select')) return
+        if (e.key === 'Escape' && active) show(0, true)
+        if (/^[1-6]$/.test(e.key) && +e.key !== active) show(+e.key)
+      })
+    </script>
+  </body>
+</html>
