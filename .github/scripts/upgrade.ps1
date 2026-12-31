@@ -15,8 +15,10 @@ function Find-Control($name, $button = $false) {
     do {
         $app.Refresh()
         if ($app.HasExited) { throw 'Application closed unexpectedly' }
-        if ($app.MainWindowHandle) {
-            $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        # Windows PowerShell treats even IntPtr.Zero as true while the window is starting.
+        $handle = $app.MainWindowHandle
+        if ($handle -ne [IntPtr]::Zero) {
+            $window = [Windows.Automation.AutomationElement]::FromHandle($handle)
             $elements = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
             $found = $elements | Where-Object {
                 $_.Current.Name -like $name -and (!$button -or ($_.Current.IsEnabled -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button'))
