@@ -40,9 +40,20 @@ function General() {
         Доступ в новых чатах
         <AccessPicker defaults value={value.access} select={(access) => save({ access })} />
       </div>
+      <label>
+        Показывать окно браузера
+        <input
+          type="checkbox"
+          role="switch"
+          checked={!!value.showBrowser}
+          onChange={(e) => save({ showBrowser: e.target.checked })}
+        />
+      </label>
       <p>
         Команды запускаются с вашими правами. Они могут изменять файлы за пределами проекта и
-        обращаться к сети.
+        обращаться к сети. Агент открывает сайты в Chrome или Edge; окно браузера можно показывать
+        или скрывать. В режиме «Спрашивать разрешение» новые домены и скачивание файлов
+        подтверждаются, а браузер закрывается после ответа.
       </p>
       <UpdateSettings />
     </>

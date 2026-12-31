@@ -6,6 +6,7 @@ import {
   Search,
   Terminal,
   FilePenLine,
+  Globe,
 } from 'lucide-react'
 import type { Tool } from '../lib/types'
 import { memo, useLayoutEffect, useRef } from 'react'
@@ -18,6 +19,17 @@ const labels: Record<string, string> = {
   bash: 'Терминал',
   grep: 'Поиск',
   glob: 'Поиск файлов',
+  browser_open: 'Браузер: открыть',
+  browser_snapshot: 'Браузер: снимок',
+  browser_click: 'Браузер: клик',
+  browser_type: 'Браузер: ввод',
+  browser_key: 'Браузер: клавиша',
+  browser_scroll: 'Браузер: прокрутка',
+  browser_wait: 'Браузер: ожидание',
+  browser_screenshot: 'Браузер: скриншот',
+  browser_back: 'Браузер: назад',
+  browser_close: 'Браузер: закрыть',
+  browser_eval: 'Браузер: JavaScript',
 }
 export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
   const terminal = useRef<HTMLPreElement>(null),
@@ -28,15 +40,17 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
   }, [t.output, t.name])
   const Symbol = t.running
     ? LoaderCircle
-    : t.name === 'bash'
-      ? Terminal
-      : t.name === 'read_file'
-        ? FileText
-        : t.name === 'list_dir'
-          ? FolderTree
-          : t.name === 'edit_file' || t.name === 'write_file'
-            ? FilePenLine
-            : Search
+    : t.name.startsWith('browser_')
+      ? Globe
+      : t.name === 'bash'
+        ? Terminal
+        : t.name === 'read_file'
+          ? FileText
+          : t.name === 'list_dir'
+            ? FolderTree
+            : t.name === 'edit_file' || t.name === 'write_file'
+              ? FilePenLine
+              : Search
   return (
     <details
       className={'tool ' + (t.isError ? 'failed' : '')}
@@ -46,7 +60,16 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
         <Symbol className={t.running ? 'animate-spin' : ''} />
         {labels[t.name] ?? t.name}
         <code className="truncate">
-          {String(t.args?.command ?? t.args?.pattern ?? t.args?.path ?? '.')}
+          {String(
+            t.args?.command ??
+              t.args?.url ??
+              t.args?.pattern ??
+              t.args?.path ??
+              t.args?.ref ??
+              t.args?.selector ??
+              t.args?.expression ??
+              '.',
+          )}
         </code>
         <ChevronRight className="ml-auto" />
       </summary>

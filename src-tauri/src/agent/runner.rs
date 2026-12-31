@@ -51,6 +51,12 @@ pub struct Options {
     pub effort: &'static str,
 }
 
+// Browser tools ask inside the page session (new domain, file download) instead
+// of using the per-call approval dialog.
+pub fn is_browser(name: &str) -> bool {
+    name.starts_with("browser_")
+}
+
 pub async fn run(
     state: &Backend,
     e: &Events,
@@ -75,6 +81,7 @@ pub async fn run(
         ),
     );
     let schemas = tools::schemas();
+    let show_browser = state.db.settings().is_ok_and(|s| s.show_browser);
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..50 {
         let mut step = Step::default();
@@ -126,6 +133,32 @@ pub async fn run(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
+            } else if is_browser(name) {
+                let approver = if options.access == tools::access::Access::Ask {
+                    Some(crate::browser::Approver::backend(
+                        e.app.clone(),
+                        e.session.clone(),
+                        e.run.clone(),
+                        root.to_owned(),
+                        stop.clone(),
+                    ))
+                } else {
+                    None
+                };
+                state
+                    .browsers
+                    .execute(
+                        &e.session,
+                        show_browser,
+                        options.access,
+                        approver,
+                        name,
+                        &args,
+                        stop,
+                        options.model.supports_images,
+                    )
+                    .await
+                    .unwrap_or_else(|error| tools::Output::fail(format!("{error:#}")))
             } else {
                 let permitted = options.access.permits(root, name, &args);
                 if !permitted && !state.approve(e, root, name, &args, stop).await {
