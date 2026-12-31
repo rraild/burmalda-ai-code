@@ -40,12 +40,19 @@ pub fn run() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
             }
+            let db = db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?;
+            // Every chat lives in a real folder. The default folder is created
+            // on first launch and legacy folderless chats are attached to it.
+            let documents = dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .ok_or("Не удалось определить папку документов")?;
+            db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
             app.manage(Backend {
                 catalog: Default::default(),
                 approvals: Mutex::default(),
                 grants: Default::default(),
                 runs: Mutex::default(),
-                db: db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?,
+                db,
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(Duration::from_secs(20))

@@ -267,6 +267,10 @@ pub async fn sessions_workspace(
     if runs.values().any(|(s, _)| s == &session_id) {
         return Err(err("Остановите генерацию перед сменой папки"));
     }
+    let workspace_id = match workspace_id {
+        Some(id) => id,
+        None => state.db.default_workspace_id()?,
+    };
     if state.db.conn()?.execute(
         "UPDATE sessions SET workspace_id=? WHERE id=?",
         rusqlite::params![workspace_id, session_id],
@@ -347,7 +351,7 @@ pub async fn send_message(
     if runs.values().any(|(id, _)| id == &session_id) {
         return Err(err("В этом чате уже выполняется задача"));
     }
-    let root = state.db.root(&session_id)?;
+    let (root, default_workspace) = state.db.root(&session_id)?;
     let (effort, access): (String, String) = state.db.conn()?.query_row(
         "SELECT effort,access FROM sessions WHERE id=?",
         [&session_id],
@@ -378,7 +382,8 @@ pub async fn send_message(
     tauri::async_runtime::spawn(async move {
         let state = e.app.state::<Backend>();
         let result =
-            crate::agent::runner::run(&state, &e, root.as_deref(), &turn, input, &stop).await;
+            crate::agent::runner::run(&state, &e, &root, default_workspace, &turn, input, &stop)
+                .await;
         let payload = match &result {
             Ok(()) => json!({"status":"ok"}),
             Err(crate::error::Error::Cancelled) => json!({"status":"cancelled"}),

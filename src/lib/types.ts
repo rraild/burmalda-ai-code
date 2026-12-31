@@ -12,7 +12,9 @@ export interface Workspace {
   id: string
   name: string
   path: string
+  isDefault: boolean
 }
+export const DEFAULT_WORKSPACE_LABEL = 'Burmalda AI Code · папка по умолчанию'
 export interface Model {
   id: string
   name: string
@@ -25,7 +27,7 @@ export interface Session {
   id: string
   title: string
   model: string
-  workspaceId: string | null
+  workspaceId: string
   updatedAt: number
 }
 export interface Settings {

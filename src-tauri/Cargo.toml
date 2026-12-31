@@ -45,6 +45,7 @@ tinyasr = "0.1"
 cpal = "0.15"
 rubato = "0.16"
 flate2 = "1"
+dirs = "7"
 tempfile = "3"
 
 [dev-dependencies]

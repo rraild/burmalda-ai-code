@@ -13,7 +13,7 @@ interface Sessions {
   loading: boolean
   init: () => Promise<void>
   pick: () => Promise<void>
-  project: (w?: Workspace, target?: string) => Promise<void>
+  project: (w: Workspace, target?: string) => Promise<void>
   activate: (id: string) => Promise<void>
   refresh: () => Promise<void>
   create: () => Promise<void>
@@ -71,7 +71,11 @@ export const useSessions = create<Sessions>((set, get) => ({
       const target = get().id
       const w = await call<Workspace | null>('workspace_pick')
       if (!w) return
-      set({ workspaces: [w, ...get().workspaces.filter((p) => p.id !== w.id)] })
+      set({
+        workspaces: [w, ...get().workspaces.filter((p) => p.id !== w.id)].sort(
+          (a, b) => Number(b.isDefault) - Number(a.isDefault),
+        ),
+      })
       await get().project(w, target)
     } catch (e) {
       notify(e)
@@ -83,7 +87,7 @@ export const useSessions = create<Sessions>((set, get) => ({
   },
   async project(workspace, sessionId = get().id) {
     try {
-      const workspaceId = workspace?.id ?? null
+      const workspaceId = workspace.id
       if (!sessionId) {
         const id = await call<string>('sessions_create', { workspaceId })
         await get().refresh()
@@ -104,7 +108,9 @@ export const useSessions = create<Sessions>((set, get) => ({
       id,
       model: row.model,
       effort: row.effort,
-      workspace: get().workspaces.find((w) => w.id === row.workspaceId),
+      workspace:
+        get().workspaces.find((w) => w.id === row.workspaceId) ??
+        get().workspaces.find((w) => w.isDefault),
       loading: true,
     })
     try {

@@ -96,7 +96,17 @@ export function EmptyState() {
   return (
     <div className="empty">
       <img className="project-art" src="/project.svg" alt="" />
-      <h1>{workspace.name}</h1>
+      {workspace.isDefault ? (
+        <>
+          <h1>Папка по умолчанию</h1>
+          <p>
+            Burmalda AI Code · файлы и команды доступны. Чтобы работать с проектом, откройте его
+            папку <kbd>Ctrl O</kbd>
+          </p>
+        </>
+      ) : (
+        <h1>{workspace.name}</h1>
+      )}
       <div className="starters">
         {starters.map(({ icon: Icon, title, text }) => (
           <button
