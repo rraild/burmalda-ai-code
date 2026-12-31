@@ -2,7 +2,7 @@ use super::{Db, id, now};
 use crate::{
     agent::runner,
     error::{Result, err},
-    llm::types,
+    llm::{catalog, types},
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     pub theme: String,
     pub model: String,
+    pub effort: String,
     pub confirm_bash: bool,
     pub voice_language: String,
     pub voice_auto: bool,
@@ -25,6 +26,7 @@ impl Default for Settings {
         Self {
             theme: "dark".into(),
             model: types::MODELS[0].into(),
+            effort: "medium".into(),
             confirm_bash: true,
             voice_language: "ru".into(),
             voice_auto: false,
@@ -57,7 +59,8 @@ impl Db {
         Ok(serde_json::from_str(s.as_deref().unwrap_or("{}"))?)
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
-        if !types::MODELS.contains(&s.model.as_str())
+        if !catalog::valid_id(&s.model)
+            || !catalog::valid_effort(&s.effort)
             || !matches!(s.theme.as_str(), "light" | "dark" | "system")
             || !matches!(s.voice_language.as_str(), "ru" | "en" | "uk")
         {
@@ -102,15 +105,15 @@ impl Db {
     }
     pub fn sessions(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
-        Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<_>>()?)
+        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id,effort FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
+        Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?,"effort":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<_>>()?)
     }
     pub fn create(&self, w: Option<&str>) -> Result<String> {
         let key = id();
-        let model = self.settings()?.model;
+        let settings = self.settings()?;
         self.conn()?.execute(
-            "INSERT INTO sessions VALUES(?,?,'Новый чат',?,?,?)",
-            params![key, w, model, now(), now()],
+            "INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at,effort) VALUES(?,?,'Новый чат',?,?,?,?)",
+            params![key, w, settings.model, now(), now(), settings.effort],
         )?;
         Ok(key)
     }
@@ -145,8 +148,8 @@ impl Db {
             )?;
         }
         tx.execute(
-            "UPDATE sessions SET updated_at=?,model=? WHERE id=?",
-            params![now(), model, session],
+            "UPDATE sessions SET updated_at=? WHERE id=?",
+            params![now(), session],
         )?;
         tx.execute(
             "INSERT INTO messages(id,session_id,role,seq,created_at,model) VALUES(?,?,?,?,?,?)",

@@ -24,23 +24,32 @@ pub fn replay(input: &mut Vec<Value>, parts: &[Value]) {
     }
 }
 
+pub struct Options {
+    pub model: crate::llm::catalog::Model,
+    pub effort: &'static str,
+}
+
 pub async fn run(
     state: &Backend,
     e: &Events,
     root: Option<&Path>,
-    model: &str,
+    options: &Options,
     mut input: Vec<Value>,
     stop: &CancellationToken,
 ) -> Result<()> {
+    let model = &options.model.id;
     input.insert(
         0,
-        types::message("developer", &prompt::instructions(root, model)),
+        types::message(
+            "developer",
+            &prompt::instructions(root, model, &options.model.name),
+        ),
     );
     let schemas = root.map_or_else(Vec::new, |_| tools::schemas());
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..50 {
         let mut step = Step::default();
-        let body = types::request(&e.session, model, &input, &schemas);
+        let body = types::request(&e.session, model, options.effort, &input, &schemas);
         let outcome = tokio::select! {
             biased;
             _=stop.cancelled()=>Err(Error::Cancelled),
