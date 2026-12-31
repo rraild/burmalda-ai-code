@@ -1,3 +1,15 @@
+export interface LimitWindow {
+  usedPercent: number
+  windowMinutes: number | null
+  resetsAt: number | null
+}
+export interface AccountLimits {
+  session: LimitWindow | null
+  weekly: LimitWindow | null
+  plan: string | null
+  credits: string | null
+  updatedAt: number
+}
 export interface Account {
   id: string
   email: string
@@ -7,6 +19,7 @@ export interface Account {
   status: 'ok' | 'limited' | 'needs_relogin'
   limitedUntil: number | null
   lastError: string | null
+  limits?: AccountLimits | null
 }
 export interface Workspace {
   id: string

@@ -1,4 +1,5 @@
 use super::{
+    limits::{self, AccountLimits},
     sse,
     types::{Failure, Step},
 };
@@ -11,6 +12,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 const ENDPOINT: &str = "https://chatgpt.com/backend-api/codex/responses";
+const USAGE_ENDPOINT: &str = "https://chatgpt.com/backend-api/wham/usage";
 const ROUTING: &str = "x-codex-turn-state";
 
 pub fn user_agent() -> String {
@@ -28,16 +30,24 @@ pub fn user_agent() -> String {
 
 // Routing state belongs to one turn and one signed-in identity, never the DB.
 #[derive(Default)]
-pub struct TurnState(Option<(String, String, HeaderValue)>);
+pub struct TurnState {
+    routing: Option<(String, String, HeaderValue)>,
+    // Quota headers seen on the latest response, handed to the pool after send.
+    observed: Option<AccountLimits>,
+}
 
 impl TurnState {
     fn capture(&mut self, c: &Credentials, value: &HeaderValue) {
         // Codex uses a OnceLock: the first token is sticky for the turn.
-        if self.0.is_none() && value.to_str().is_ok() {
+        if self.routing.is_none() && value.to_str().is_ok() {
             let mut value = value.clone();
             value.set_sensitive(true);
-            self.0 = Some((c.account.clone(), c.email.clone(), value));
+            self.routing = Some((c.account.clone(), c.email.clone(), value));
         }
+    }
+
+    pub fn take_limits(&mut self) -> Option<AccountLimits> {
+        self.observed.take()
     }
 
     fn request(
@@ -61,11 +71,11 @@ impl TurnState {
                 "delta.sequence_number,reasoning.added.encrypted_content",
             )
             .header("Accept", "text/event-stream");
-        if let Some((account, email, value)) = &self.0 {
+        if let Some((account, email, value)) = &self.routing {
             if account == &c.account && email == &c.email {
                 request = request.header(ROUTING, value.clone());
             } else {
-                self.0 = None;
+                self.routing = None;
             }
         }
         request.json(body)
@@ -93,6 +103,9 @@ pub async fn stream(
             }
             Err(_) => return Err(Failure::Network),
         };
+        if let Some(snapshot) = limits::from_headers(r.headers(), crate::db::now()) {
+            turn.observed = Some(snapshot);
+        }
         if !r.status().is_success() {
             let status = r.status().as_u16();
             let retry = [
@@ -121,6 +134,36 @@ pub async fn stream(
             result => return result,
         }
     }
+}
+
+/// Fetches the account quota from the endpoint Codex uses. Tokens never leave
+/// the request and are not logged or stored with the snapshot.
+pub async fn usage(client: &Client, c: &Credentials) -> Result<AccountLimits, Failure> {
+    let response = client
+        .get(USAGE_ENDPOINT)
+        .bearer_auth(&c.access)
+        .header("chatgpt-account-id", &c.account)
+        .header("originator", ORIGIN)
+        .header("Accept", "application/json")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|_| Failure::Network)?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        if status == 401 {
+            return Err(Failure::Unauthorized);
+        }
+        return Err(Failure::Other(format!(
+            "Не удалось получить лимиты ChatGPT (HTTP {status})"
+        )));
+    }
+    let value = response
+        .json::<Value>()
+        .await
+        .map_err(|_| Failure::Network)?;
+    limits::from_usage(&value, crate::db::now())
+        .ok_or_else(|| Failure::Other("ChatGPT не вернул данные о лимитах аккаунта".into()))
 }
 
 async fn read_stream(
@@ -218,7 +261,7 @@ mod tests {
                 .headers()
                 .contains_key(ROUTING)
         );
-        assert!(turn.0.is_none());
+        assert!(turn.routing.is_none());
     }
 
     #[tokio::test]

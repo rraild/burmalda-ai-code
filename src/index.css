@@ -236,6 +236,14 @@ aside footer {
   margin-top: auto;
   border-top: 1px solid var(--line);
   padding: 12px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+aside footer .row {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
 }
 .history {
   min-height: 0;
@@ -902,6 +910,64 @@ dialog.approval {
 }
 .settings .acct {
   padding-block: 8px;
+  flex-wrap: wrap;
+}
+.acct-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  margin-bottom: 4px;
+}
+.acct-toolbar > span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.acct-refresh {
+  height: 40px;
+  padding: 0 12px;
+  gap: 8px;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  flex: none;
+}
+.acct-refresh:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--accent);
+}
+.acct-limits {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 0 2px;
+}
+.acct-ring {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+}
+.acct-ring .limit-ring {
+  width: 32px;
+  height: 32px;
+  display: block;
+}
+.acct-limits .limits-rows {
+  flex: 1;
+  min-width: 0;
+}
+.acct-limits .limit-row {
+  padding: 4px 0;
+}
+.acct-no-limits {
+  color: var(--muted);
+  padding: 4px 0;
 }
 input[role='switch'] {
   appearance: none;

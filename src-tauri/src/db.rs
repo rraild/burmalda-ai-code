@@ -1,5 +1,6 @@
 use crate::auth::tokens::{self, Credentials};
 use crate::error::{Result, err};
+use crate::llm::limits::AccountLimits;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -33,6 +34,7 @@ pub struct Account {
     pub status: String,
     pub limited_until: Option<i64>,
     pub last_error: Option<String>,
+    pub limits: Option<AccountLimits>,
 }
 
 impl Db {
@@ -50,6 +52,13 @@ impl Db {
             c.execute_batch(
                 "ALTER TABLE accounts ADD COLUMN grant_version INTEGER NOT NULL DEFAULT 0",
             )?;
+        }
+        if !c
+            .prepare("SELECT * FROM accounts")?
+            .column_names()
+            .contains(&"limits")
+        {
+            c.execute_batch("ALTER TABLE accounts ADD COLUMN limits TEXT")?;
         }
         c.execute_batch(include_str!("db/schema.sql"))?;
         if c.query_row(
@@ -128,8 +137,9 @@ impl Db {
     }
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let db = self.conn()?;
-        let mut q = db.prepare("SELECT id,email,plan,enabled,priority,status,limited_until,last_error FROM accounts ORDER BY priority,created_at,id")?;
+        let mut q = db.prepare("SELECT id,email,plan,enabled,priority,status,limited_until,last_error,limits FROM accounts ORDER BY priority,created_at,id")?;
         let rows = q.query_map([], |r| {
+            let limits: Option<String> = r.get(8)?;
             Ok(Account {
                 id: r.get(0)?,
                 email: r.get(1)?,
@@ -139,9 +149,26 @@ impl Db {
                 status: r.get(5)?,
                 limited_until: r.get(6)?,
                 last_error: r.get(7)?,
+                limits: limits.and_then(|json| serde_json::from_str(&json).ok()),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn save_limits(&self, id: &str, limits: &AccountLimits) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        let json = serde_json::to_string(limits)?;
+        let db = self.conn()?;
+        let old: Option<Option<String>> = db
+            .query_row("SELECT limits FROM accounts WHERE id=?", [id], |r| r.get(0))
+            .optional()?;
+        let Some(old) = old else {
+            return Ok(false);
+        };
+        if old.as_deref() == Some(json.as_str()) {
+            return Ok(false);
+        }
+        db.execute("UPDATE accounts SET limits=? WHERE id=?", params![json, id])?;
+        Ok(true)
     }
     pub fn save_login(&self, c: &Credentials) -> Result<()> {
         self.conn()?.execute("INSERT INTO accounts(id,email,chatgpt_account_id,plan,access_token,refresh_token,expires_at,priority,created_at)
@@ -215,5 +242,64 @@ impl Db {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::limits::LimitWindow;
+
+    #[test]
+    fn migrates_limits_column_and_roundtrips_snapshot() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,chatgpt_account_id TEXT NOT NULL,
+                plan TEXT,access_token TEXT,refresh_token TEXT,expires_at INTEGER,priority INTEGER,
+                enabled INTEGER DEFAULT 1,status TEXT DEFAULT 'ok',limited_until INTEGER,last_error TEXT,
+                created_at INTEGER, UNIQUE(email,chatgpt_account_id));",
+            )
+            .unwrap();
+        let db = Db::new(connection).unwrap();
+        db.save_login(&Credentials {
+            email: "dev@example.com".into(),
+            account: "org".into(),
+            access: "example".into(),
+            refresh: "example".into(),
+            plan: "plus".into(),
+            expires: now() + 500,
+        })
+        .unwrap();
+        let account = &db.accounts().unwrap()[0];
+        assert!(account.limits.is_none());
+        let snapshot = AccountLimits {
+            session: Some(LimitWindow {
+                used_percent: 55.0,
+                window_minutes: Some(300),
+                resets_at: Some(1_700_003_600),
+            }),
+            weekly: Some(LimitWindow {
+                used_percent: 28.0,
+                window_minutes: Some(10080),
+                resets_at: Some(1_700_600_000),
+            }),
+            plan: Some("plus".into()),
+            credits: Some("$5.00".into()),
+            updated_at: 1_700_000_000,
+        };
+        assert!(db.save_limits(&account.id, &snapshot).unwrap());
+        assert!(!db.save_limits(&account.id, &snapshot).unwrap());
+        let loaded = db.accounts().unwrap().remove(0).limits.unwrap();
+        assert_eq!(loaded, snapshot);
+        assert!(!db.save_limits("missing", &snapshot).unwrap());
+        db.conn()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET limits='not json' WHERE id=?",
+                [&account.id],
+            )
+            .unwrap();
+        assert!(db.accounts().unwrap()[0].limits.is_none());
     }
 }

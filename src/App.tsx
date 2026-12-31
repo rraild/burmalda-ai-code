@@ -49,13 +49,24 @@ export default function App() {
         void load()
         void useSettings.getState().catalog()
       },
+      () => {
+        void load()
+      },
     )
+    // Refresh the account quota every five minutes while the window is visible.
+    const limits = setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      const { accounts, limitsBusy, refreshLimits } = useAccounts.getState()
+      if (!limitsBusy && accounts.some((a) => a.enabled && a.status === 'ok'))
+        void refreshLimits().catch(() => {})
+    }, 5 * 60_000)
     const voice = subscribeVoice()
     void Promise.all([off, voice, load(), useSettings.getState().init()])
       .then(sessions.init)
       .then(useSettings.getState().catalog)
       .catch(notify)
     return () => {
+      clearInterval(limits)
       void off.then((f) => f())
       void voice.then((f) => f())
     }

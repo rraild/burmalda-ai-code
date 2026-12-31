@@ -1,10 +1,11 @@
-import { ArrowDown, ArrowUp, LogIn, Plus, Trash2, UserRound } from 'lucide-react'
+import { ArrowDown, ArrowUp, LogIn, Plus, RefreshCw, Trash2, UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useAccounts } from '../stores/accountStore'
 import { useSettings } from '../stores/settingsStore'
 import { notify } from '../stores/chatStore'
 import { call } from '../lib/ipc'
 import type { Account } from '../lib/types'
+import { LimitRing, LimitsRows } from './LimitRing'
 
 function useTime() {
   const [time, tick] = useState(Date.now())
@@ -25,6 +26,9 @@ function status(a: Account, time: number) {
     .join(':')
   return `Сброс лимита через ${left}`
 }
+function hasLimits(a: Account) {
+  return !!a.limits && (!!a.limits.session || !!a.limits.weekly)
+}
 export function AccountPill() {
   const { accounts, login } = useAccounts(),
     open = useSettings((s) => s.open),
@@ -44,9 +48,10 @@ export function AccountPill() {
   )
 }
 export function AccountsTab() {
-  const { accounts, busy, login } = useAccounts(),
+  const { accounts, busy, login, limitsBusy, limitsError, refreshLimits } = useAccounts(),
     time = useTime()
   const [remove, setRemove] = useState('')
+  const canRefresh = accounts.some((a) => a.enabled && a.status === 'ok')
   return (
     <>
       <h2>Аккаунты ChatGPT</h2>
@@ -54,6 +59,25 @@ export function AccountsTab() {
         Первый доступный аккаунт используется по умолчанию. При достижении лимита следующий запрос
         перейдёт на другой аккаунт.
       </p>
+      {accounts.length > 0 && (
+        <div className="acct-toolbar">
+          <span>Лимиты аккаунтов</span>
+          <button
+            className="acct-refresh"
+            disabled={limitsBusy || !canRefresh}
+            aria-busy={limitsBusy || undefined}
+            onClick={() => void refreshLimits().catch(() => {})}
+          >
+            <RefreshCw className={limitsBusy ? 'animate-spin' : undefined} aria-hidden />
+            {limitsBusy ? 'Обновляю…' : 'Обновить лимиты'}
+          </button>
+        </div>
+      )}
+      {limitsError && (
+        <p className="limits-error" role="alert">
+          {limitsError}
+        </p>
+      )}
       {accounts.map((a, i) => (
         <div key={a.id} className="acct" title={a.lastError ?? ''}>
           <div className="min-w-0 mr-auto">
@@ -119,6 +143,18 @@ export function AccountsTab() {
               />
             </>
           )}
+          <div className="acct-limits" data-account={a.id}>
+            {hasLimits(a) ? (
+              <>
+                <span className="acct-ring" title="Лимиты аккаунта">
+                  <LimitRing limits={a.limits} />
+                </span>
+                <LimitsRows limits={a.limits} now={time} />
+              </>
+            ) : (
+              <small className="acct-no-limits">Лимиты не загружены</small>
+            )}
+          </div>
         </div>
       ))}
       <button disabled={busy} className="primary mt-5" onClick={() => login()}>

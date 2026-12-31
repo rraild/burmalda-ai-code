@@ -90,6 +90,7 @@ pub fn run() {
             accounts_move,
             accounts_set_enabled,
             accounts_relogin,
+            limits_refresh,
             cancel_oauth,
             reopen_oauth,
             models,
