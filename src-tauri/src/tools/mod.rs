@@ -3,6 +3,8 @@ mod bash;
 mod edit;
 mod fs;
 mod grep;
+mod patch;
+mod webfetch;
 use crate::attachments;
 use access::Access;
 use anyhow::{Context, Result, bail, ensure};
@@ -30,9 +32,21 @@ pub fn schemas() -> Vec<Value> {
         ),
         tool(
             "bash",
-            "Run PowerShell on Windows, bash on Unix, at project root. Timeout 120s, max 600s.",
-            json!({"command":s,"timeout_sec":n}),
+            "Run PowerShell on Windows, bash on Unix, in the project root (or cwd). Timeout 120s, max 600s. Optional env object adds environment variables.",
+            json!({"command":s,"timeout_sec":n,"cwd":s,"env":{"type":"object","additionalProperties":{"type":"string"}}}),
             &["command"],
+        ),
+        tool(
+            "apply_patch",
+            "Apply a unified diff to one or more text files. Paths are relative to the project root. Supports creating, editing and deleting files; renames are not supported.",
+            json!({"patch":s}),
+            &["patch"],
+        ),
+        tool(
+            "webfetch",
+            "Fetch an http/https URL and return readable content. format is markdown (default) or text; responses are limited to 2 MiB and 100 000 characters.",
+            json!({"url":s,"format":{"type":"string","enum":["text","markdown"]},"timeout_sec":n}),
+            &["url"],
         ),
         tool(
             "read_file",
@@ -127,7 +141,7 @@ pub fn schemas() -> Vec<Value> {
     ]
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Output {
     pub output: String,
     pub diff: Option<String>,
@@ -158,6 +172,7 @@ fn execute(
 ) -> Result<Output> {
     let output = match name {
         "edit_file" | "write_file" => return edit::change(root, name, args, stop, mode),
+        "apply_patch" => return patch::apply(root, args, stop, mode),
         "read_file" => {
             let path = fs::target(root, arg(args, "path")?, mode)?;
             if attachments::looks_like_image(&path) {
@@ -189,6 +204,44 @@ fn execute(
         ..Default::default()
     })
 }
+fn bash_options(
+    root: &Path,
+    args: &Value,
+    mode: Access,
+) -> Result<(std::path::PathBuf, Vec<(String, String)>)> {
+    let cwd = match args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(cwd) => {
+            let path = fs::target(root, cwd, mode)?;
+            ensure!(path.is_dir(), "cwd не является каталогом");
+            path
+        }
+        None => root.to_owned(),
+    };
+    let mut env = Vec::new();
+    match args.get("env") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (key, value) in map {
+                ensure!(
+                    !key.is_empty() && !key.contains('=') && !key.contains('\0'),
+                    "Некорректное имя переменной окружения"
+                );
+                let value = value
+                    .as_str()
+                    .with_context(|| format!("Значение переменной {key} должно быть строкой"))?;
+                ensure!(!value.contains('\0'), "Нулевой байт в переменной {key}");
+                env.push((key.clone(), value.to_owned()));
+            }
+        }
+        Some(_) => bail!("env должен быть объектом строк"),
+    }
+    Ok((cwd, env))
+}
+
 fn clip(output: &str) -> String {
     let mut clipped = output.chars().take(100_000).collect::<String>();
     if clipped.len() < output.len() {
@@ -204,14 +257,24 @@ pub async fn run(
     mode: Access,
     emit: impl FnMut(&str),
 ) -> Output {
+    if name == "webfetch" {
+        return webfetch::run(args, stop)
+            .await
+            .unwrap_or_else(|e| Output::fail(format!("{e:#}")));
+    }
     if name == "bash" {
         let Ok(command) = arg(args, "command") else {
             return Output::fail("Не указана команда");
         };
+        let (cwd, env) = match bash_options(root, args, mode) {
+            Ok(options) => options,
+            Err(e) => return Output::fail(format!("{e:#}")),
+        };
         return bash::run(
-            root,
             command,
             args["timeout_sec"].as_u64().unwrap_or(120),
+            &cwd,
+            &env,
             stop,
             emit,
         )
@@ -230,6 +293,52 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn bash_cwd_env_and_access() {
+        let d = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(d.path()).unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let stop = CancellationToken::new();
+        let line = if cfg!(windows) {
+            "Write-Output $env:BURMALDA_X; Write-Output (Get-Location).Path"
+        } else {
+            "echo $BURMALDA_X; pwd"
+        };
+        let out = run(
+            &root,
+            "bash",
+            &json!({"command":line,"cwd":"sub","env":{"BURMALDA_X":"value"}}),
+            &stop,
+            Access::Ask,
+            |_| {},
+        )
+        .await;
+        assert!(!out.error, "{}", out.output);
+        assert!(out.output.contains("value"), "{}", out.output);
+        assert!(out.output.contains("sub"), "{}", out.output);
+        let outside = run(
+            &root,
+            "bash",
+            &json!({"command":"pwd","cwd":"../"}),
+            &stop,
+            Access::Ask,
+            |_| {},
+        )
+        .await;
+        assert!(outside.error);
+        let bad_env = run(
+            &root,
+            "bash",
+            &json!({"command":"pwd","env":{"BAD=KEY":"x"}}),
+            &stop,
+            Access::Full,
+            |_| {},
+        )
+        .await;
+        assert!(bad_env.error);
+    }
+
     #[tokio::test]
     async fn read_image_returns_model_content_and_replays_as_input_image() {
         let d = tempfile::tempdir().unwrap();

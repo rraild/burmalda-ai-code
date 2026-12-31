@@ -189,12 +189,23 @@ export function Approval({ event }: { event: AgentEvent }) {
         <>
           <p>{root}</p>
           <pre dir="ltr">
-            {name === 'bash' ? String(args?.command) : JSON.stringify(args, null, 2)}
+            {name === 'bash'
+              ? String(args?.command) +
+                (args?.cwd ? '\n# cwd: ' + String(args.cwd) : '') +
+                (args?.env ? '\n# env: ' + JSON.stringify(args.env) : '')
+              : name === 'apply_patch'
+                ? String(args?.patch)
+                : name === 'webfetch'
+                  ? String(args?.url)
+                  : JSON.stringify(args, null, 2)}
           </pre>
           {name === 'bash' && (
             <p className="warm">
               Команда запускается с вашими правами и может обращаться к сети и другим папкам.
             </p>
+          )}
+          {name === 'webfetch' && (
+            <p className="warm">Страница загружается по сети; её содержимое может быть небезопасным.</p>
           )}
         </>
       )}

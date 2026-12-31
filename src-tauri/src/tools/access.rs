@@ -61,7 +61,26 @@ impl Access {
             Self::Ask => false,
             Self::Full => true,
             Self::Auto => match name {
-                "bash" => args["command"].as_str().is_some_and(read_only),
+                "bash" => {
+                    let cwd_ok = match args.get("cwd").and_then(Value::as_str) {
+                        None | Some("") => true,
+                        Some(cwd) => fs::resolve(root, cwd).is_ok_and(|target| {
+                            target.is_dir()
+                                && target.strip_prefix(root).is_ok_and(|relative| {
+                                    !relative
+                                        .components()
+                                        .any(|part| sensitive(part.as_os_str()))
+                                })
+                        }),
+                    };
+                    let env_ok = args
+                        .get("env")
+                        .is_none_or(|v| v.is_null() || v.as_object().is_some_and(|m| m.is_empty()));
+                    cwd_ok && env_ok && args["command"].as_str().is_some_and(read_only)
+                }
+                "apply_patch" => args["patch"]
+                    .as_str()
+                    .is_some_and(|patch| super::patch::in_workspace(root, patch)),
                 "read_file" | "write_file" | "edit_file" | "list_dir" | "glob" | "grep" => {
                     let path = args["path"].as_str().unwrap_or(".");
                     let Ok(target) = fs::resolve(root, path) else {
@@ -132,5 +151,20 @@ mod tests {
                 assert!(!Access::Auto.permits(&root, name, &json!({"path":path})));
             }
         }
+        // Read-only commands may use cwd inside the project, but never env or
+        // an escape; patches are allowed only for safe paths in the project.
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        assert!(Access::Auto.permits(&root, "bash", &json!({"command":"pwd","cwd":"src"})));
+        assert!(!Access::Auto.permits(&root, "bash", &json!({"command":"pwd","cwd":".."})));
+        assert!(!Access::Auto.permits(&root, "bash", &json!({"command":"pwd","env":{"X":"1"}})));
+        let patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(Access::Auto.permits(&root, "apply_patch", &json!({"patch":patch})));
+        let secret = "--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-a\n+b\n";
+        assert!(!Access::Auto.permits(&root, "apply_patch", &json!({"patch":secret})));
+        assert!(!Access::Ask.permits(&root, "apply_patch", &json!({"patch":patch})));
+        let fetch = json!({"url":"https://example.com"});
+        assert!(!Access::Auto.permits(&root, "webfetch", &fetch));
+        assert!(!Access::Ask.permits(&root, "webfetch", &fetch));
+        assert!(Access::Full.permits(&root, "webfetch", &fetch));
     }
 }
