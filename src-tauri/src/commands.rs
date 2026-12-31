@@ -328,17 +328,16 @@ pub async fn cancel_run(state: State<'_, Backend>, run_id: String) -> Result<()>
     }
     Ok(())
 }
-#[tauri::command]
-pub async fn send_message(
-    app: AppHandle,
-    state: State<'_, Backend>,
-    session_id: String,
-    text: String,
-    model: String,
-) -> Result<String> {
-    if !catalog::valid_id(&model) || text.trim().is_empty() {
-        return Err(err("Выберите модель и введите сообщение"));
-    }
+type Runs = std::collections::HashMap<String, (String, CancellationToken)>;
+type RunOptions = crate::agent::runner::Options;
+
+// Builds the model context from already sent messages. Callers hold the runs lock
+// and push the new user message afterwards so it is never duplicated.
+async fn prepare(
+    state: &Backend,
+    session_id: &str,
+    model: &str,
+) -> Result<(std::path::PathBuf, bool, RunOptions, Vec<Value>)> {
     let info = state
         .catalog
         .lock()
@@ -346,48 +345,105 @@ pub async fn send_message(
         .iter()
         .find(|m| m.id == model)
         .cloned()
-        .unwrap_or_else(|| catalog::Model::fallback(&model));
-    let mut runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("В этом чате уже выполняется задача"));
-    }
-    let (root, default_workspace) = state.db.root(&session_id)?;
+        .unwrap_or_else(|| catalog::Model::fallback(model));
+    let (root, default_workspace) = state.db.root(session_id)?;
     let (effort, access): (String, String) = state.db.conn()?.query_row(
         "SELECT effort,access FROM sessions WHERE id=?",
-        [&session_id],
+        [session_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let turn = crate::agent::runner::Options {
+    let options = RunOptions {
         effort: info.effort(&effort),
         access: Access::from_db(&access),
         model: info,
     };
-    let mut input = state.db.input(&session_id)?;
-    state.db.append(
-        &session_id,
-        "user",
-        &[json!({"type":"text","text":text})],
-        &model,
-    )?;
-    input.push(types::message("user", &text));
-    let stop = CancellationToken::new();
-    let run = db::id();
-    runs.insert(run.clone(), (session_id.clone(), stop.clone()));
-    let e = Events {
-        app,
-        session: session_id,
-        run: run.clone(),
-    };
-    e.emit("run_started", json!({}));
+    Ok((
+        root,
+        default_workspace,
+        options,
+        state.db.input(session_id)?,
+    ))
+}
+
+struct Started {
+    run_id: String,
+    message_id: String,
+    model: String,
+    events: Events,
+    token: CancellationToken,
+    root: std::path::PathBuf,
+    default_workspace: bool,
+    options: RunOptions,
+    input: Vec<Value>,
+}
+
+struct Launch {
+    session_id: String,
+    message_id: String,
+    model: String,
+    root: std::path::PathBuf,
+    default_workspace: bool,
+    options: RunOptions,
+    input: Vec<Value>,
+}
+
+fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
+    let Launch {
+        session_id,
+        message_id,
+        model,
+        root,
+        default_workspace,
+        options,
+        input,
+    } = turn;
+    let run_id = db::id();
+    let token = CancellationToken::new();
+    runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
+    Started {
+        events: Events {
+            app: app.clone(),
+            session: session_id,
+            run: run_id.clone(),
+        },
+        run_id,
+        message_id,
+        model,
+        token,
+        root,
+        default_workspace,
+        options,
+        input,
+    }
+}
+
+fn launch(started: Started) {
+    let Started {
+        run_id,
+        message_id,
+        model,
+        events: e,
+        token: stop,
+        root,
+        default_workspace,
+        options,
+        input,
+    } = started;
+    e.emit(
+        "run_started",
+        json!({"runId": run_id, "messageId": message_id, "model": model}),
+    );
     tauri::async_runtime::spawn(async move {
         let state = e.app.state::<Backend>();
         let result =
-            crate::agent::runner::run(&state, &e, &root, default_workspace, &turn, input, &stop)
+            crate::agent::runner::run(&state, &e, &root, default_workspace, &options, input, &stop)
                 .await;
         let payload = match &result {
-            Ok(()) => json!({"status":"ok"}),
-            Err(crate::error::Error::Cancelled) => json!({"status":"cancelled"}),
-            Err(err) => json!({"status":"error","error":err.to_string()}),
+            Ok(()) => json!({"runId": run_id, "status": "ok"}),
+            Err(crate::error::Error::Cancelled) => {
+                json!({"runId": run_id, "status": "cancelled"})
+            }
+            Err(err) => json!({"runId": run_id, "status": "error", "error": err.to_string()}),
         };
         if let Err(reason) = result.as_ref() {
             let _ = state.db.append(
@@ -397,8 +453,182 @@ pub async fn send_message(
                 &model,
             );
         }
-        state.runs.lock().await.remove(&e.run);
+        // Remove the finished run and, after a successful turn, promote the
+        // oldest queued message while still holding the runs lock. A stop or an
+        // error leaves the queue untouched for manual send, edit or delete.
+        let mut runs = state.runs.lock().await;
+        runs.remove(&run_id);
+        let next = if result.is_ok() {
+            promote_next(&e.app, &state, &e.session, &mut runs)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        drop(runs);
         e.emit("run_finished", payload);
+        if let Some(started) = next {
+            launch(started)
+        }
     });
-    Ok(run)
+}
+
+async fn promote_next(
+    app: &AppHandle,
+    state: &Backend,
+    session_id: &str,
+    runs: &mut Runs,
+) -> Result<Option<Started>> {
+    let queued = state.db.queued(session_id)?;
+    let Some(item) = queued.into_iter().next() else {
+        return Ok(None);
+    };
+    let model = item
+        .model
+        .filter(|m| catalog::valid_id(m))
+        .ok_or_else(|| err("Модель сообщения недоступна"))?;
+    let (root, default_workspace, options, mut input) = prepare(state, session_id, &model).await?;
+    if !state.db.mark_sent(session_id, &item.id)? {
+        return Ok(None);
+    }
+    input.push(types::user_input(&item.parts));
+    Ok(Some(register(
+        app,
+        runs,
+        Launch {
+            session_id: session_id.to_owned(),
+            message_id: item.id,
+            model,
+            root,
+            default_workspace,
+            options,
+            input,
+        },
+    )))
+}
+
+#[tauri::command]
+pub async fn send_message(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    session_id: String,
+    message_id: String,
+    text: String,
+    model: String,
+) -> Result<Value> {
+    if !catalog::valid_id(&model) || text.trim().is_empty() {
+        return Err(err("Выберите модель и введите сообщение"));
+    }
+    let mut runs = state.runs.lock().await;
+    let busy =
+        runs.values().any(|(id, _)| id == &session_id) || !state.db.queued(&session_id)?.is_empty();
+    if busy {
+        let parts = [json!({"type":"text","text":text})];
+        state
+            .db
+            .append_message(&message_id, &session_id, "user", &parts, &model, "queued")?;
+        return Ok(json!({"messageId": message_id, "status": "queued"}));
+    }
+    let (root, default_workspace, options, mut input) =
+        prepare(&state, &session_id, &model).await?;
+    input.push(types::message("user", &text));
+    let parts = [json!({"type":"text","text":text})];
+    state
+        .db
+        .append_message(&message_id, &session_id, "user", &parts, &model, "sent")?;
+    let started = register(
+        &app,
+        &mut runs,
+        Launch {
+            session_id,
+            message_id: message_id.clone(),
+            model,
+            root,
+            default_workspace,
+            options,
+            input,
+        },
+    );
+    let run_id = started.run_id.clone();
+    drop(runs);
+    launch(started);
+    Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+}
+
+#[tauri::command]
+pub async fn queue_send(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    session_id: String,
+    message_id: String,
+) -> Result<Value> {
+    let mut runs = state.runs.lock().await;
+    if runs.values().any(|(id, _)| id == &session_id) {
+        return Err(err("Дождитесь окончания текущего ответа"));
+    }
+    let queued = state.db.queued(&session_id)?;
+    let Some(item) = queued.into_iter().find(|q| q.id == message_id) else {
+        return Err(err("Сообщение уже отправлено или удалено"));
+    };
+    let model = item
+        .model
+        .filter(|m| catalog::valid_id(m))
+        .ok_or_else(|| err("Модель сообщения недоступна"))?;
+    let (root, default_workspace, options, mut input) =
+        prepare(&state, &session_id, &model).await?;
+    if !state.db.mark_sent(&session_id, &message_id)? {
+        return Err(err("Сообщение уже отправлено или удалено"));
+    }
+    input.push(types::user_input(&item.parts));
+    let started = register(
+        &app,
+        &mut runs,
+        Launch {
+            session_id,
+            message_id: message_id.clone(),
+            model,
+            root,
+            default_workspace,
+            options,
+            input,
+        },
+    );
+    let run_id = started.run_id.clone();
+    drop(runs);
+    launch(started);
+    Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+}
+
+#[tauri::command]
+pub async fn queue_delete(
+    state: State<'_, Backend>,
+    session_id: String,
+    message_id: String,
+) -> Result<()> {
+    let _runs = state.runs.lock().await;
+    if !state.db.delete_queued(&session_id, &message_id)? {
+        return Err(err("Сообщение уже отправлено или удалено"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn queue_edit(
+    state: State<'_, Backend>,
+    session_id: String,
+    message_id: String,
+    text: String,
+) -> Result<()> {
+    let _runs = state.runs.lock().await;
+    if text.trim().is_empty() {
+        return Err(err("Введите сообщение"));
+    }
+    if !state
+        .db
+        .edit_queued(&session_id, &message_id, text.trim())?
+    {
+        return Err(err("Сообщение уже отправлено или удалено"));
+    }
+    Ok(())
 }

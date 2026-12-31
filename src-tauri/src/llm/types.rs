@@ -32,6 +32,24 @@ pub fn message(role: &str, text: &str) -> Value {
     json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
 }
 
+// Builds a user message from stored parts. Text and image parts map to
+// Responses API content items; new content kinds are added here once.
+pub fn user_input(parts: &[Value]) -> Value {
+    let mut content: Vec<Value> = parts
+        .iter()
+        .filter_map(|p| match p["type"].as_str() {
+            Some("text") => {
+                Some(json!({"type":"input_text","text":p["text"].as_str().unwrap_or_default()}))
+            }
+            _ => None,
+        })
+        .collect();
+    if content.is_empty() {
+        content.push(json!({"type":"input_text","text":""}));
+    }
+    json!({"type":"message","role":"user","content":content})
+}
+
 pub fn request(
     session: &str,
     model: &str,

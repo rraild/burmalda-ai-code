@@ -105,6 +105,13 @@ impl Db {
                 "ALTER TABLE workspaces ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0",
             )?;
         }
+        if !c
+            .prepare("SELECT * FROM messages")?
+            .column_names()
+            .contains(&"status")
+        {
+            c.execute_batch("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent' CHECK(status IN ('queued','sent'))")?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

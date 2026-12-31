@@ -58,6 +58,7 @@ export interface Message {
   role: 'user' | 'assistant'
   parts: Part[]
   createdAt: number
+  status?: 'queued' | 'sent'
 }
 export interface AgentEvent extends Partial<Tool> {
   requestId?: string
@@ -75,6 +76,8 @@ export interface AgentEvent extends Partial<Tool> {
     | 'approval'
   sessionId: string
   runId: string
+  messageId?: string
+  model?: string
   delta?: string
   chunk?: string
   error?: string

@@ -115,8 +115,11 @@ export const useSessions = create<Sessions>((set, get) => ({
     })
     try {
       if (!useChat.getState().chats[id]) {
-        const messages = merge(await call<Message[]>('sessions_messages', { sessionId: id }))
-        useChat.getState().patch(id, { messages })
+        const loaded = merge(await call<Message[]>('sessions_messages', { sessionId: id }))
+        useChat.getState().patch(id, {
+          messages: loaded.filter((m) => m.status !== 'queued'),
+          queue: loaded.filter((m) => m.status === 'queued'),
+        })
       }
     } catch (e) {
       notify(e)

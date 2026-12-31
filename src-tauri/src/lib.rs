@@ -95,6 +95,9 @@ pub fn run() {
             settings_get,
             settings_set,
             send_message,
+            queue_send,
+            queue_delete,
+            queue_edit,
             cancel_run
         ])
         .run(tauri::generate_context!())

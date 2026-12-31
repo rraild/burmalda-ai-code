@@ -9,7 +9,9 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE INDEX IF NOT EXISTS by_workspace ON sessions(workspace_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS messages(
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  role TEXT NOT NULL, seq INTEGER NOT NULL, created_at INTEGER NOT NULL, UNIQUE(session_id,seq)
+  role TEXT NOT NULL, seq INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sent' CHECK(status IN ('queued','sent')),
+  UNIQUE(session_id,seq)
 );
 CREATE TABLE IF NOT EXISTS parts(
   id TEXT PRIMARY KEY, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
