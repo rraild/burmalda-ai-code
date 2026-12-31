@@ -13,7 +13,7 @@ interface Sessions {
   loading: boolean
   init: () => Promise<void>
   pick: () => Promise<void>
-  project: (w: Workspace) => Promise<void>
+  project: (w?: Workspace, target?: string) => Promise<void>
   activate: (id: string) => Promise<void>
   refresh: () => Promise<void>
   create: () => Promise<void>
@@ -48,45 +48,53 @@ export const useSessions = create<Sessions>((set, get) => ({
   async init() {
     const workspaces = await call<Workspace[]>('workspace_list')
     set({ workspaces, model: useSettings.getState().value.model })
-    const w = workspaces.find((w) => w.id === localStorage.workspace) ?? workspaces[0]
-    if (w) await get().project(w)
+    await get().refresh()
+    const rows = get().sessions
+    const last = localStorage.lastSession ?? localStorage['session:' + localStorage.workspace]
+    const first = rows.find((s) => s.id === last) ?? rows[0]
+    if (first) await get().activate(first.id)
+    else await get().create()
   },
   async pick() {
     try {
+      const target = get().id
       const w = await call<Workspace | null>('workspace_pick')
       if (!w) return
       set({ workspaces: [w, ...get().workspaces.filter((p) => p.id !== w.id)] })
-      await get().project(w)
+      await get().project(w, target)
     } catch (e) {
       notify(e)
     }
   },
   async refresh() {
-    const workspaceId = get().workspace?.id
-    if (!workspaceId) return
-    const sessions = await call<Session[]>('sessions_list', { workspaceId })
-    if (get().workspace?.id === workspaceId) set({ sessions })
+    const sessions = await call<Session[]>('sessions_list')
+    set({ sessions })
   },
-  async project(workspace) {
-    localStorage.workspace = workspace.id
-    set({ workspace, id: '', sessions: [], loading: true })
+  async project(workspace, sessionId = get().id) {
     try {
+      const workspaceId = workspace?.id ?? null
+      if (!sessionId) {
+        const id = await call<string>('sessions_create', { workspaceId })
+        await get().refresh()
+        return get().activate(id)
+      }
+      await call('sessions_workspace', { sessionId, workspaceId })
+      if (get().id === sessionId) set({ workspace })
       await get().refresh()
-      if (get().workspace?.id !== workspace.id) return
-      const rows = get().sessions,
-        first = rows.find((s) => s.id === localStorage['session:' + workspace.id]) ?? rows[0]
-      if (first) await get().activate(first.id)
-      else await get().create()
     } catch (e) {
       notify(e)
-      set({ loading: false })
     }
   },
   async activate(id) {
     const row = get().sessions.find((s) => s.id === id)
     if (!row) return
-    localStorage['session:' + row.workspaceId] = id
-    set({ id, model: row.model, loading: true })
+    localStorage.lastSession = id
+    set({
+      id,
+      model: row.model,
+      workspace: get().workspaces.find((w) => w.id === row.workspaceId),
+      loading: true,
+    })
     try {
       if (!useChat.getState().chats[id]) {
         const messages = merge(await call<Message[]>('sessions_messages', { sessionId: id }))
@@ -100,8 +108,7 @@ export const useSessions = create<Sessions>((set, get) => ({
     }
   },
   async create() {
-    const workspaceId = get().workspace?.id
-    if (!workspaceId) return get().pick()
+    const workspaceId = get().workspace?.id ?? null
     try {
       const id = await call<string>('sessions_create', { workspaceId })
       await get().refresh()

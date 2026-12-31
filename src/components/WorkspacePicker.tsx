@@ -1,4 +1,4 @@
-import { FolderOpen, ChevronDown, FolderPlus, Check } from 'lucide-react'
+import { FolderOpen, ChevronDown, FolderPlus, Check, FolderMinus } from 'lucide-react'
 import { useState } from 'react'
 import { useSessions } from '../stores/sessionStore'
 export function WorkspacePicker() {
@@ -19,15 +19,26 @@ export function WorkspacePicker() {
     >
       <button
         className="picker"
-        onClick={() => (workspace ? toggle(!open) : pick())}
+        onClick={() => (workspaces.length ? toggle(!open) : pick())}
         title={workspace?.path}
       >
         <FolderOpen />
-        <span className="truncate">{workspace?.name ?? 'Выбрать проект'}</span>
+        <span className="truncate">{workspace?.name ?? 'Выбрать папку'}</span>
         <ChevronDown className="ml-auto" />
       </button>
       {open && (
         <div className="popup">
+          {workspace && (
+            <button
+              onClick={() => {
+                toggle(false)
+                void project()
+              }}
+            >
+              <FolderMinus />
+              Без папки
+            </button>
+          )}
           {workspaces.map((w) => (
             <button
               key={w.id}

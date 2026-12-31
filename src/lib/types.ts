@@ -17,7 +17,7 @@ export interface Session {
   id: string
   title: string
   model: string
-  workspaceId: string
+  workspaceId: string | null
   updatedAt: number
 }
 export interface Settings {

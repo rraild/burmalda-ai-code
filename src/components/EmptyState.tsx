@@ -41,18 +41,19 @@ export function EmptyState() {
         <LoaderCircle className="animate-spin" />
       </div>
     )
-  if (!workspace)
+  if (!workspace && (accounts.some((a) => a.enabled && a.status === 'ok') || !id))
     return (
       <div className="empty">
         <img className="project-art" src="/project.svg" alt="" />
-        <h1>Выберите папку проекта</h1>
+        <h1>С чего начнём?</h1>
         <p>
-          Burmalda сможет изучать код, вносить правки
-          <br />и запускать команды в выбранной папке.
+          Задайте вопрос или вставьте код в чат.
+          <br />
+          Для работы с файлами и командами выберите папку.
         </p>
         <button className="primary" onClick={pick} title="Открыть папку (Ctrl+O)">
           <FolderOpen />
-          Открыть папку
+          Выбрать папку
         </button>
       </div>
     )
@@ -81,7 +82,7 @@ export function EmptyState() {
           {busy
             ? 'Завершите вход в браузере.'
             : !accounts.length
-              ? 'Вход откроется в браузере. После авторизации вернитесь к проекту.'
+              ? 'Вход откроется в браузере. После авторизации вернитесь в чат.'
               : limited
                 ? 'Проверьте время сброса или добавьте аккаунт.'
                 : 'Включите аккаунт или повторите вход в настройках.'}

@@ -20,7 +20,8 @@ import { useChat } from '../stores/chatStore'
 import type { Session } from '../lib/types'
 
 function Row({ row }: { row: Session }) {
-  const { id, activate, remove, rename } = useSessions(),
+  const { id, activate, remove, rename, workspaces } = useSessions(),
+    folder = workspaces.find((w) => w.id === row.workspaceId),
     run = useChat((s) => s.chats[row.id]?.run)
   const [mode, set] = useState(''),
     [text, change] = useState(row.title)
@@ -99,7 +100,7 @@ function Row({ row }: { row: Session }) {
         <>
           <button
             className="row min-w-0"
-            title={row.title}
+            title={row.title + ' · ' + (folder?.path ?? 'Без папки')}
             onClick={() => activate(row.id)}
             onContextMenu={(e) => {
               e.preventDefault()
@@ -107,7 +108,12 @@ function Row({ row }: { row: Session }) {
             }}
           >
             {run ? <LoaderCircle className="animate-spin" /> : <MessageSquare />}
-            <span className="truncate">{row.title}</span>
+            <span className="truncate">
+              {row.title}
+              {folder && (
+                <small className="block truncate text-[var(--muted)]">{folder.name}</small>
+              )}
+            </span>
           </button>
           <button className="icon more" title="Действия с чатом" onClick={() => set('menu')}>
             <Ellipsis />
