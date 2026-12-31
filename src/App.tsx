@@ -1,0 +1,103 @@
+import { useState, useEffect } from 'react'
+import { desktop, subscribe } from './lib/ipc'
+import { Sidebar } from './components/Sidebar'
+import { ChatView } from './components/ChatView'
+import { SettingsModal } from './components/SettingsModal'
+import { cancel, notify, useChat } from './stores/chatStore'
+import { useAccounts } from './stores/accountStore'
+import { useSessions } from './stores/sessionStore'
+import { useSettings } from './stores/settingsStore'
+import { cancelVoice, subscribeVoice } from './stores/voiceStore'
+
+export default function App() {
+  const [open, toggle] = useState(() => innerWidth >= 820)
+  const notice = useChat((s) => s.notice),
+    theme = useSettings((s) => s.value.theme)
+  const tab = useSettings((s) => s.tab)
+  const sessionId = useSessions((s) => s.id)
+  useEffect(() => {
+    if (innerWidth < 820) toggle(false)
+  }, [sessionId])
+  useEffect(() => {
+    const query = matchMedia('(prefers-color-scheme: light)')
+    const apply = () => {
+      document.documentElement.dataset.theme =
+        theme === 'system' ? (query.matches ? 'light' : 'dark') : theme
+    }
+    apply()
+    query.addEventListener('change', apply)
+    return () => query.removeEventListener('change', apply)
+  }, [theme])
+  useEffect(() => {
+    if (!desktop) return
+    const { load } = useAccounts.getState(),
+      sessions = useSessions.getState()
+    const off = subscribe((e) => {
+      useChat.getState().event(e)
+      if (e.type === 'run_started' || e.type === 'run_finished')
+        void sessions.refresh().catch(notify)
+    }, load)
+    const voice = subscribeVoice()
+    void Promise.all([off, voice, load(), useSettings.getState().init()])
+      .then(sessions.init)
+      .catch(notify)
+    return () => {
+      void off.then((f) => f())
+      void voice.then((f) => f())
+    }
+  }, [])
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const sessions = useSessions.getState(),
+        run = useChat.getState().chats[sessions.id]?.run,
+        prefs = useSettings.getState()
+      if (e.key === 'Escape') {
+        if (prefs.tab || cancelVoice()) return
+        else if (run) void cancel(run)
+      }
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !prefs.tab) {
+        const code =
+          e.code ||
+          ({ n: 'KeyN', o: 'KeyO', ',': 'Comma' } as Record<string, string>)[e.key.toLowerCase()]
+        if (code === 'KeyN') {
+          e.preventDefault()
+          if (!e.repeat) void sessions.create()
+        }
+        if (code === 'KeyO') {
+          e.preventDefault()
+          if (!e.repeat) void sessions.pick()
+        }
+        if (code === 'Comma') {
+          e.preventDefault()
+          prefs.open('general')
+        }
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  return (
+    <div className="shell">
+      {open && (
+        <>
+          <Sidebar hide={() => toggle(false)} />
+          <button
+            className="scrim"
+            onClick={() => toggle(false)}
+            aria-label="Скрыть боковую панель"
+          />
+        </>
+      )}
+      <ChatView collapsed={!open} show={() => toggle(true)} />
+      {tab ? (
+        <SettingsModal />
+      ) : (
+        notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )
+      )}
+    </div>
+  )
+}

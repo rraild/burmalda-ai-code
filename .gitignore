@@ -1,0 +1,15 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+*.local
+*.log
+.env*
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.tsbuildinfo
+.vscode/
+.idea/
+.DS_Store

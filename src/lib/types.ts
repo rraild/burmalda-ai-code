@@ -1,0 +1,72 @@
+export interface Account {
+  id: string
+  email: string
+  plan: string
+  enabled: boolean
+  priority: number
+  status: 'ok' | 'limited' | 'needs_relogin'
+  limitedUntil: number | null
+  lastError: string | null
+}
+export interface Workspace {
+  id: string
+  name: string
+  path: string
+}
+export interface Session {
+  id: string
+  title: string
+  model: string
+  workspaceId: string
+  updatedAt: number
+}
+export interface Settings {
+  theme: 'dark' | 'light' | 'system'
+  model: string
+  confirmBash: boolean
+  voiceLanguage: 'ru' | 'en' | 'uk'
+  voiceAuto: boolean
+  voiceSend: boolean
+  voiceParagraphs: boolean
+}
+export interface Tool {
+  callId: string
+  name: string
+  args: Record<string, unknown>
+  output?: string
+  diff?: string
+  isError?: boolean
+  running?: boolean
+}
+export type Part =
+  | { type: 'text' | 'reasoning' | 'error'; text: string }
+  | ({ type: 'tool_call' | 'tool_result' } & Tool)
+export interface Message {
+  id: string
+  role: 'user' | 'assistant'
+  parts: Part[]
+  createdAt: number
+}
+export interface AgentEvent extends Partial<Tool> {
+  type:
+    | 'run_started'
+    | 'text_delta'
+    | 'reasoning_delta'
+    | 'tool_start'
+    | 'tool_output'
+    | 'tool_end'
+    | 'run_finished'
+    | 'account_switch'
+    | 'usage'
+    | 'approval'
+  sessionId: string
+  runId: string
+  delta?: string
+  chunk?: string
+  error?: string
+  status?: 'ok' | 'cancelled' | 'error'
+  fromEmail?: string
+  toEmail?: string
+  reason?: string
+  usage?: { total_tokens: number }
+}

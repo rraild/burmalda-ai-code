@@ -1,0 +1,150 @@
+use crate::auth::tokens::{self, Credentials};
+use crate::error::{Result, err};
+use rusqlite::{Connection, params};
+use serde::Serialize;
+use std::sync::{Arc, Mutex, MutexGuard};
+use uuid::Uuid;
+mod history;
+pub use history::{Message, Settings};
+
+// All pool mutations, including the timer and UI commands, share this mutex.
+// Network requests run outside the lock and commit against the grant they used.
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+pub struct ActiveGrant {
+    pub credentials: Credentials,
+    pub version: i64,
+}
+pub fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub email: String,
+    pub plan: String,
+    pub enabled: bool,
+    pub priority: i64,
+    pub status: String,
+    pub limited_until: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+impl Db {
+    pub fn new(c: Connection) -> Result<Self> {
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
+            CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,chatgpt_account_id TEXT NOT NULL,
+            plan TEXT,access_token TEXT,refresh_token TEXT,expires_at INTEGER,priority INTEGER,enabled INTEGER DEFAULT 1,
+            status TEXT DEFAULT 'ok',limited_until INTEGER,last_error TEXT,created_at INTEGER, UNIQUE(email,chatgpt_account_id));")?;
+        if !c
+            .prepare("SELECT * FROM accounts")?
+            .column_names()
+            .contains(&"grant_version")
+        {
+            c.execute_batch(
+                "ALTER TABLE accounts ADD COLUMN grant_version INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        c.execute_batch(include_str!("db/schema.sql"))?;
+        Ok(Self(Arc::new(Mutex::new(c))))
+    }
+    pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.0.lock().map_err(|_| err("База данных недоступна"))
+    }
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let db = self.conn()?;
+        let mut q = db.prepare("SELECT id,email,plan,enabled,priority,status,limited_until,last_error FROM accounts ORDER BY priority,created_at,id")?;
+        let rows = q.query_map([], |r| {
+            Ok(Account {
+                id: r.get(0)?,
+                email: r.get(1)?,
+                plan: r.get(2)?,
+                enabled: r.get(3)?,
+                priority: r.get(4)?,
+                status: r.get(5)?,
+                limited_until: r.get(6)?,
+                last_error: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn save_login(&self, c: &Credentials) -> Result<()> {
+        self.conn()?.execute("INSERT INTO accounts(id,email,chatgpt_account_id,plan,access_token,refresh_token,expires_at,priority,created_at)
+            VALUES(?,?,?,?,?,?,?,(SELECT COALESCE(MAX(priority),-1)+1 FROM accounts),?) ON CONFLICT(email,chatgpt_account_id) DO UPDATE SET
+            access_token=excluded.access_token,refresh_token=excluded.refresh_token,plan=excluded.plan,expires_at=excluded.expires_at,
+            status=CASE WHEN status='limited' THEN status ELSE 'ok' END,last_error=NULL,grant_version=grant_version+1",
+            params![id(),c.email,c.account,c.plan,tokens::seal(&c.access)?,tokens::seal(&c.refresh)?,c.expires,now()])?;
+        Ok(())
+    }
+    pub fn active_grant(&self, id: &str) -> Result<ActiveGrant> {
+        use rusqlite::OptionalExtension;
+        let (mut c, version) = self.conn()?.query_row(
+            "SELECT email,chatgpt_account_id,plan,access_token,refresh_token,expires_at,grant_version
+             FROM accounts WHERE id=? AND enabled=1 AND status='ok'",[id],|r| Ok((Credentials{
+                email:r.get(0)?,account:r.get(1)?,plan:r.get(2)?,access:r.get(3)?,refresh:r.get(4)?,expires:r.get(5)?}, r.get(6)?)))
+            .optional()?.ok_or_else(||err("Аккаунт недоступен"))?;
+        let open = |s: &str| {
+            tokens::open(s).inspect_err(|e| {
+                let _ = self.mark(id, version, None, &e.to_string());
+            })
+        };
+        c.access = open(&c.access)?;
+        c.refresh = open(&c.refresh)?;
+        Ok(ActiveGrant {
+            credentials: c,
+            version,
+        })
+    }
+    pub fn update_grant(&self, id: &str, c: &Credentials, expected: Option<i64>) -> Result<()> {
+        let rows=self.conn()?.execute("UPDATE accounts SET access_token=?,refresh_token=?,expires_at=?,plan=?,
+            status=CASE WHEN status='limited' THEN status ELSE 'ok' END,last_error=NULL,grant_version=grant_version+1
+            WHERE id=? AND chatgpt_account_id=? AND email=? AND (? IS NULL OR grant_version=?)",
+            params![tokens::seal(&c.access)?,tokens::seal(&c.refresh)?,c.expires,c.plan,id,c.account,c.email,expected,expected])?;
+        if rows != 1 && expected.is_none() {
+            return Err(err(
+                "Аккаунт не совпадает. Войдите с исходным адресом почты.",
+            ));
+        }
+        Ok(())
+    }
+    pub fn reset_limits(&self, at: i64) -> Result<bool> {
+        Ok(self.conn()?.execute("UPDATE accounts SET status='ok',limited_until=NULL,last_error=NULL WHERE status='limited' AND limited_until<=?",[at])?>0)
+    }
+    pub fn mark(&self, id: &str, version: i64, until: Option<i64>, message: &str) -> Result<()> {
+        let status = if until.is_some() {
+            "limited"
+        } else {
+            "needs_relogin"
+        };
+        self.conn()?.execute(
+            "UPDATE accounts SET status=?,limited_until=?,last_error=? WHERE id=? AND grant_version=? AND status='ok'",
+            params![status, until, message, id, version],
+        )?;
+        Ok(())
+    }
+    pub fn reorder(&self, key: &str, priority: usize) -> Result<()> {
+        let mut db = self.conn()?;
+        let tx = db.transaction()?;
+        let mut ids = tx
+            .prepare("SELECT id FROM accounts ORDER BY priority,created_at,id")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let from = ids
+            .iter()
+            .position(|id| id == key)
+            .ok_or_else(|| err("Аккаунт удалён"))?;
+        let item = ids.remove(from);
+        ids.insert(priority.min(ids.len()), item);
+        for (i, id) in ids.iter().enumerate() {
+            tx.execute("UPDATE accounts SET priority=? WHERE id=?", params![i, id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
