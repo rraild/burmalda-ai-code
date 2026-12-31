@@ -19,6 +19,7 @@ export interface Model {
   id: string
   name: string
   levels: string[]
+  supportsImages?: boolean
 }
 export type Access = 'ask' | 'auto' | 'full'
 export interface Session {
@@ -39,6 +40,7 @@ export interface Settings {
   voiceAuto: boolean
   voiceSend: boolean
   voiceParagraphs: boolean
+  showBrowser: boolean
 }
 export interface Attachment {
   id: string

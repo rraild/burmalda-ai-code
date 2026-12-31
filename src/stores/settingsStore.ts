@@ -25,6 +25,7 @@ export const useSettings = create<Prefs>((set, get) => ({
     voiceAuto: false,
     voiceSend: false,
     voiceParagraphs: true,
+    showBrowser: false,
   },
   models: [
     {

@@ -255,6 +255,9 @@ mod tests {
             db: crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
             attachments: crate::attachments::Store::new(std::env::temp_dir()),
             pending: Default::default(),
+            browsers: crate::browser::Manager::new(
+                std::env::temp_dir().join("burmalda-browser-test"),
+            ),
             client: reqwest::Client::new(),
             login: Default::default(),
             refresh: Default::default(),

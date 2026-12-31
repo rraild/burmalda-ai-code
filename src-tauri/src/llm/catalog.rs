@@ -15,10 +15,13 @@ const LEVELS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Model {
     pub id: String,
     pub name: String,
     pub levels: Vec<&'static str>,
+    // Text-only models get a text snapshot instead of a PNG from browser_screenshot.
+    pub supports_images: bool,
 }
 
 pub async fn fetch(state: &crate::Backend) -> Option<Vec<Model>> {
@@ -81,6 +84,7 @@ impl Model {
             id: id.to_owned(),
             name: name(id),
             levels: LEVELS[2..end].to_vec(),
+            supports_images: true,
         }
     }
 
@@ -129,6 +133,17 @@ pub fn parse(body: &Value) -> Vec<Model> {
             }
             model.levels = known;
         }
+        // Respect advertised modalities; keep images on unless the catalog
+        // explicitly says the model is text-only.
+        let text_only = item["input_modalities"]
+            .as_array()
+            .is_some_and(|m| !m.iter().any(|v| v == "image"))
+            || item["supports_images"] == false
+            || item["supportsImages"] == false
+            || item["supports_vision"] == false;
+        if text_only {
+            model.supports_images = false;
+        }
         models.push(model);
     }
     models
@@ -143,12 +158,19 @@ mod tests {
         let models = parse(&json!({"models":[
             {"slug":"private","visibility":"hide"},
             {"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"high"},{"effort":"low"}]},
-            {"slug":"bad\nname","visibility":"list"}
+            {"slug":"bad\nname","visibility":"list"},
+            {"slug":"gpt-text","visibility":"list","input_modalities":["text"],"supported_reasoning_levels":[{"effort":"medium"}]},
+            {"slug":"gpt-vision","visibility":"list","input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"medium"}]}
         ]}));
-        assert_eq!(models.len(), 1);
+        assert_eq!(models.len(), 3);
         assert_eq!(models[0].name, "GPT-6.3 Astra");
+        assert!(models[0].supports_images);
         assert_eq!(models[0].effort("infinity"), "high");
         assert_eq!(models[0].effort("xhigh"), "high");
+        assert_eq!(models[1].id, "gpt-text");
+        assert!(!models[1].supports_images);
+        assert_eq!(models[2].id, "gpt-vision");
+        assert!(models[2].supports_images);
         assert_eq!(fallback().len(), 12);
         assert_eq!(fallback()[0].effort("infinity"), "persistent");
         assert_eq!(Model::fallback("gpt-5.5").effort("infinity"), "xhigh");

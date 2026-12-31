@@ -153,18 +153,55 @@ export function Approval({ event }: { event: AgentEvent }) {
       set(false)
     }
   }
+  const browserDomain = name === 'browser_domain'
+  const browserDownload = name === 'browser_download'
+  const domain = typeof args?.domain === 'string' ? args.domain : ''
+  const filename = typeof args?.filename === 'string' ? args.filename : ''
+  const url = typeof args?.url === 'string' ? args.url : ''
+  const title = browserDomain
+    ? `Открыть домен ${domain}?`
+    : browserDownload
+      ? `Скачать файл ${filename}?`
+      : `Разрешить ${name}?`
   return (
-    <PermissionDialog title={'Разрешить ' + name + '?'} cancel={() => answer('deny')}>
-      <p>{root}</p>
-      <pre dir="ltr">{name === 'bash' ? String(args?.command) : JSON.stringify(args, null, 2)}</pre>
-      {name === 'bash' && (
-        <p className="warm">
-          Команда запускается с вашими правами и может обращаться к сети и другим папкам.
-        </p>
+    <PermissionDialog title={title} cancel={() => answer('deny')}>
+      {browserDomain ? (
+        <>
+          <p>
+            Агент открывает сайт <code>{domain}</code> в браузере.
+          </p>
+          <p>
+            Клики и ввод на этом сайте не требуют подтверждения. При переходе на другой домен
+            приложение снова спросит разрешение.
+          </p>
+        </>
+      ) : browserDownload ? (
+        <>
+          <p>
+            Сайт <code>{domain}</code> предлагает скачать файл.
+          </p>
+          <pre dir="ltr">{filename + (url ? '\n' + url : '')}</pre>
+          <p className="warm">
+            Скачанные файлы могут быть небезопасны. Открывайте их, только если доверяете сайту.
+          </p>
+        </>
+      ) : (
+        <>
+          <p>{root}</p>
+          <pre dir="ltr">
+            {name === 'bash' ? String(args?.command) : JSON.stringify(args, null, 2)}
+          </pre>
+          {name === 'bash' && (
+            <p className="warm">
+              Команда запускается с вашими правами и может обращаться к сети и другим папкам.
+            </p>
+          )}
+        </>
       )}
       <p>
-        «Разрешить всегда» запомнит это действие с теми же аргументами в этом чате до смены папки,
-        режима или перезапуска.
+        {browserDomain || browserDownload
+          ? '«Разрешить всегда» запомнит это действие с теми же аргументами в этом чате до смены режима или перезапуска.'
+          : '«Разрешить всегда» запомнит это действие с теми же аргументами в этом чате до смены папки, режима или перезапуска.'}
       </p>
       <footer>
         <button disabled={pending} onClick={() => answer('deny')}>

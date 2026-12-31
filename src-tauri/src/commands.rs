@@ -301,6 +301,8 @@ pub async fn sessions_delete(state: State<'_, Backend>, session_id: String) -> R
     if runs.values().any(|(s, _)| s == &session_id) {
         return Err(err("Сначала остановите генерацию"));
     }
+    state.browsers.close(&session_id).await;
+    state.browsers.cleanup(&session_id);
     let files = state.db.files_for_session(&session_id)?;
     state
         .db
@@ -460,6 +462,10 @@ fn launch(started: Started) {
         let result =
             crate::agent::runner::run(&state, &e, &root, default_workspace, &options, input, &stop)
                 .await;
+        // The agent browser lives for one turn only: close it and remove its
+        // temporary profile and downloads before the turn is reported finished.
+        state.browsers.close(&e.session).await;
+        state.browsers.cleanup(&e.session);
         let payload = match &result {
             Ok(()) => json!({"runId": run_id, "status": "ok"}),
             Err(crate::error::Error::Cancelled) => {

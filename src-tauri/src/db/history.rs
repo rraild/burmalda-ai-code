@@ -24,6 +24,7 @@ pub struct Settings {
     pub voice_auto: bool,
     pub voice_send: bool,
     pub voice_paragraphs: bool,
+    pub show_browser: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -36,6 +37,7 @@ impl Default for Settings {
             voice_auto: false,
             voice_send: false,
             voice_paragraphs: true,
+            show_browser: false,
         }
     }
 }

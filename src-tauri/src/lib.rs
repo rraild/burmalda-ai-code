@@ -1,6 +1,7 @@
 mod agent;
 mod attachments;
 mod auth;
+mod browser;
 mod commands;
 mod db;
 mod error;
@@ -26,6 +27,8 @@ struct Backend {
     // the database until a message that references them is stored.
     attachments: attachments::Store,
     pending: Mutex<HashMap<String, (String, attachments::Attachment)>>,
+    // One temporary Chrome/Edge profile per chat, removed after the turn.
+    browsers: browser::Manager,
     client: reqwest::Client,
     login: Mutex<Option<auth::oauth::Pending>>,
     refresh: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -54,6 +57,7 @@ pub fn run() {
             db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
             let attachments = attachments::Store::new(dir.join("attachments"));
             attachments.cleanup(&db.attachment_files()?);
+            let browsers = browser::Manager::new(dir.join("browser"));
             app.manage(Backend {
                 catalog: Default::default(),
                 approvals: Default::default(),
@@ -62,6 +66,7 @@ pub fn run() {
                 db,
                 attachments,
                 pending: Default::default(),
+                browsers,
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .connect_timeout(Duration::from_secs(20))

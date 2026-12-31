@@ -58,6 +58,72 @@ pub fn schemas() -> Vec<Value> {
             json!({"path":s,"pattern":s,"include":s,"case_insensitive":b,"literal":b}),
             &["pattern"],
         ),
+        tool(
+            "browser_open",
+            "Open an http/https URL in this chat's browser tab and return a page snapshot with element refs. The browser closes when the turn ends.",
+            json!({"url":s}),
+            &["url"],
+        ),
+        tool(
+            "browser_snapshot",
+            "Return the current page URL, title, visible text and interactive elements with ref ids (e1, e2, ...).",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "browser_click",
+            "Click an element by ref from browser_snapshot or by a CSS selector, then return a fresh snapshot.",
+            json!({"ref":s,"selector":s}),
+            &[],
+        ),
+        tool(
+            "browser_type",
+            "Replace the contents of a text field (ref) with text; optionally press Enter to submit.",
+            json!({"ref":s,"text":s,"submit":b}),
+            &["ref", "text"],
+        ),
+        tool(
+            "browser_key",
+            "Press one key: Enter, Escape, Tab, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, Space, or a single character.",
+            json!({"key":s}),
+            &["key"],
+        ),
+        tool(
+            "browser_scroll",
+            "Scroll the page or a scrollable element (ref) by delta pixels; defaults to 600.",
+            json!({"ref":s,"delta":{"type":"integer"}}),
+            &[],
+        ),
+        tool(
+            "browser_wait",
+            "Wait for ms, or until text appears or selector matches (ms is the timeout when text or selector is given).",
+            json!({"ms":{"type":"integer","minimum":1},"text":s,"selector":s}),
+            &[],
+        ),
+        tool(
+            "browser_screenshot",
+            "Capture a PNG screenshot of the viewport (or the full page). Vision models receive the image; other models receive a text snapshot with a note.",
+            json!({"fullPage":b}),
+            &[],
+        ),
+        tool(
+            "browser_back",
+            "Go back to the previous page in the browser history and return a snapshot.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "browser_close",
+            "Close this chat's browser and delete its temporary profile.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "browser_eval",
+            "Evaluate JavaScript in the page and return the JSON result. Available only in Full access mode.",
+            json!({"expression":s}),
+            &["expression"],
+        ),
     ]
 }
 

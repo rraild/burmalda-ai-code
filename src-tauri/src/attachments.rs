@@ -202,6 +202,19 @@ pub fn data_url(media_type: &str, bytes: &[u8]) -> String {
     format!("data:{media_type};base64,{}", STANDARD.encode(bytes))
 }
 
+// Turns encoded image bytes into model-ready image content. The same limits
+// and resizing rules apply as for user attachments, so browser screenshots are
+// checked before they reach the model.
+pub fn image_content_bytes(bytes: &[u8], display_name: &str) -> Result<(String, String, u32, u32)> {
+    let processed = process(bytes).map_err(|e| anyhow!("{display_name}: {e}"))?;
+    Ok((
+        processed.media_type.to_owned(),
+        data_url(processed.media_type, &processed.bytes),
+        processed.width,
+        processed.height,
+    ))
+}
+
 // Used by the read tool: turns an image file into model-ready image content.
 pub fn image_content(path: &Path, display_name: &str) -> Result<(String, String, u32, u32)> {
     ensure!(
@@ -209,13 +222,7 @@ pub fn image_content(path: &Path, display_name: &str) -> Result<(String, String,
         "{display_name}: Файл больше 20 МБ"
     );
     let bytes = fs::read(path).with_context(|| "Не удалось прочитать изображение")?;
-    let processed = process(&bytes).map_err(|e| anyhow!("{display_name}: {e}"))?;
-    Ok((
-        processed.media_type.to_owned(),
-        data_url(processed.media_type, &processed.bytes),
-        processed.width,
-        processed.height,
-    ))
+    image_content_bytes(&bytes, display_name)
 }
 
 pub fn looks_like_image(path: &Path) -> bool {
