@@ -484,6 +484,7 @@ fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
             app: app.clone(),
             session: session_id,
             run: run_id.clone(),
+            task: None,
         },
         run_id,
         message_id,

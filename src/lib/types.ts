@@ -82,6 +82,17 @@ export interface QuestionAnswer {
   question: string
   answers: string[]
 }
+export type ChildActivity =
+  | { kind: 'text' | 'reasoning'; text: string }
+  | {
+      kind: 'tool'
+      callId: string
+      name: string
+      args: Record<string, unknown>
+      output?: string
+      isError?: boolean
+      running?: boolean
+    }
 export interface Tool {
   callId: string
   name: string
@@ -91,6 +102,7 @@ export interface Tool {
   isError?: boolean
   running?: boolean
   images?: ToolImage[]
+  child?: ChildActivity[]
 }
 export type Part =
   | { type: 'text' | 'reasoning' | 'error'; text: string }
@@ -110,6 +122,7 @@ export interface AgentEvent extends Partial<Tool> {
   root?: string
   questions?: QuestionSpec[]
   todos?: Todo[]
+  taskId?: string
   type:
     | 'run_started'
     | 'text_delta'

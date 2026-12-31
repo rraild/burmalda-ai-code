@@ -417,6 +417,61 @@ article {
 .tool[open] .lucide-chevron-right {
   transform: rotate(90deg);
 }
+.child-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow: auto;
+  margin: 0 16px 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.child-progress p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.child-progress p.child-reasoning {
+  color: var(--muted);
+  font-style: italic;
+}
+.child-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.child-tool-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--soft);
+}
+.child-tool-title svg {
+  width: 14px;
+  height: 14px;
+}
+.child-tool code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+}
+.child-tool.failed code {
+  color: var(--bad);
+}
 .tool pre {
   white-space: pre-wrap;
   max-height: 340px;
@@ -1794,7 +1849,8 @@ dialog.question-dialog[open] {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .plan-spin {
+  .plan-spin,
+  .child-progress .animate-spin {
     animation: none;
   }
   .plan-chevron,

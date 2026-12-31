@@ -141,6 +141,7 @@ const toolTitles: Record<string, string> = {
   todowrite: 'обновить план',
   todoread: 'прочитать план',
   question: 'задать вопрос',
+  task: 'запустить дочернюю задачу',
 }
 export function Approval({ event }: { event: AgentEvent }) {
   const [pending, set] = useState(false)
