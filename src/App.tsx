@@ -4,6 +4,8 @@ import { Sidebar } from './components/Sidebar'
 import { ChatView } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { OAuthDialog } from './components/OAuthDialog'
+import { UpdateDialog } from './components/UpdateDialog'
+import { useUpdates } from './stores/updateStore'
 import { cancel, notify, useChat } from './stores/chatStore'
 import { useAccounts } from './stores/accountStore'
 import { useSessions } from './stores/sessionStore'
@@ -31,6 +33,7 @@ export default function App() {
   }, [theme])
   useEffect(() => {
     if (!desktop) return
+    void useUpdates.getState().checkNow(true)
     const { load } = useAccounts.getState(),
       sessions = useSessions.getState()
     const off = subscribe(
@@ -113,6 +116,7 @@ export default function App() {
       )}
       <ChatView collapsed={!open} show={() => toggle(true)} />
       <OAuthDialog />
+      <UpdateDialog />
       {tab ? (
         <SettingsModal />
       ) : (

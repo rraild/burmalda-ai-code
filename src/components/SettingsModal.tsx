@@ -3,6 +3,7 @@ import { Settings2, Users, X, Mic } from 'lucide-react'
 import { useSettings } from '../stores/settingsStore'
 import { AccessPicker } from './AccessPicker'
 import { AccountsTab } from './AccountsTab'
+import { UpdateSettings } from './UpdateDialog'
 import { ModelPicker, EffortPicker } from './ModelPicker'
 import { useChat } from '../stores/chatStore'
 import type { Settings } from '../lib/types'
@@ -43,6 +44,7 @@ function General() {
         Команды запускаются с вашими правами. Они могут изменять файлы за пределами проекта и
         обращаться к сети.
       </p>
+      <UpdateSettings />
     </>
   )
 }

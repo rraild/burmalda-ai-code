@@ -12,6 +12,8 @@
   "dependencies": {
     "@fontsource-variable/manrope": "^5.2.6",
     "@tauri-apps/api": "^2.8.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.562.0",
     "react": "^19.2.3",
@@ -30,5 +32,9 @@
     "typescript": "~5.9.3",
     "vite": "^7.3.0"
   },
-  "pnpm": { "onlyBuiltDependencies": ["esbuild"] }
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
 }
