@@ -31,9 +31,11 @@ jobs:
           if ($env:GITHUB_REF -ne "refs/tags/$tag" -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Unexpected ref' }
           $head = git rev-parse HEAD
           if ((git rev-parse origin/main) -ne $head -or (git rev-parse "refs/tags/$tag^{commit}") -ne $head) { throw 'Expected a tag at the tip of main' }
-          $object = git rev-parse "refs/tags/$tag"
-          $signed = gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$object" | ConvertFrom-Json
-          if (!$signed.verification.verified -or $signed.tag -ne $tag -or $signed.object.sha -ne $head) { throw 'Expected a verified annotated tag' }
+          # On tag pushes checkout may store the peeled commit in the local tag ref.
+          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $ref.object.type -ne 'tag') { throw 'Annotated tag required' }
+          $signed = gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($ref.object.sha)" | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$signed.verification.verified -or $signed.tag -cne $tag -or $signed.object.type -ne 'commit' -or $signed.object.sha -ne $head) { throw 'Expected a verified annotated tag' }
           $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --slurp | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Could not check existing releases' }
           foreach ($page in $releases) {
