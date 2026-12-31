@@ -1,0 +1,85 @@
+mod agent;
+mod auth;
+mod commands;
+mod db;
+mod error;
+mod events;
+mod llm;
+mod pool;
+mod tools;
+mod voice;
+use commands::*;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tauri::Manager;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use voice::{voice_cancel, voice_start, voice_stop};
+
+struct Backend {
+    approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    runs: Mutex<HashMap<String, (String, CancellationToken)>>,
+    db: db::Db,
+    client: reqwest::Client,
+    login: Mutex<Option<CancellationToken>>,
+    refresh: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            app.manage(Backend {
+                approvals: Mutex::default(),
+                runs: Mutex::default(),
+                db: db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?,
+                client: reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(20))
+                    .read_timeout(Duration::from_secs(150))
+                    .user_agent(llm::codex::user_agent())
+                    .build()?,
+                login: Mutex::default(),
+                refresh: Mutex::default(),
+            });
+            pool::timer(app.handle().clone());
+            app.manage(voice::Voice::new(dir.join("models"))?);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            accounts_list,
+            accounts_add_oauth,
+            accounts_remove,
+            accounts_move,
+            accounts_set_enabled,
+            accounts_relogin,
+            cancel_oauth,
+            models,
+            open_link,
+            voice_start,
+            voice_stop,
+            voice_cancel,
+            approve_command,
+            workspace_pick,
+            workspace_add,
+            workspace_list,
+            sessions_list,
+            sessions_create,
+            sessions_rename,
+            sessions_delete,
+            sessions_messages,
+            settings_get,
+            settings_set,
+            send_message,
+            cancel_run
+        ])
+        .run(tauri::generate_context!())
+        .expect("Не удалось запустить Burmalda AI Code");
+}

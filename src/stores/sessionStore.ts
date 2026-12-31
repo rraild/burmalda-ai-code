@@ -1,0 +1,139 @@
+import { create } from 'zustand'
+import type { Message, Part, Session, Workspace } from '../lib/types'
+import { call } from '../lib/ipc'
+import { notify, useChat } from './chatStore'
+import { useSettings } from './settingsStore'
+
+interface Sessions {
+  workspace?: Workspace
+  workspaces: Workspace[]
+  sessions: Session[]
+  id: string
+  model: string
+  loading: boolean
+  init: () => Promise<void>
+  pick: () => Promise<void>
+  project: (w: Workspace) => Promise<void>
+  activate: (id: string) => Promise<void>
+  refresh: () => Promise<void>
+  create: () => Promise<void>
+  rename: (sessionId: string, title: string) => Promise<void>
+  remove: (sessionId: string) => Promise<void>
+  select: (model: string) => void
+}
+function merge(messages: Message[]) {
+  const result: Message[] = []
+  for (const m of messages) {
+    const parts: Part[] = []
+    for (const p of m.parts) {
+      const last = parts.at(-1)
+      if (p.type === 'tool_result' && last?.type === 'tool_call' && p.callId === last.callId)
+        Object.assign(last, { output: p.output, isError: p.isError, diff: p.diff })
+      else parts.push(p)
+    }
+    const prev = result.at(-1)
+    if (prev?.role === 'assistant' && m.role === 'assistant') prev.parts.push(...parts)
+    else result.push({ ...m, parts })
+  }
+  return result
+}
+export const useSessions = create<Sessions>((set, get) => ({
+  workspaces: [],
+  sessions: [],
+  id: '',
+  model: useSettings.getState().value.model,
+  loading: false,
+  select: (model) => set({ model }),
+  async init() {
+    const workspaces = await call<Workspace[]>('workspace_list')
+    set({ workspaces, model: useSettings.getState().value.model })
+    const w = workspaces.find((w) => w.id === localStorage.workspace) ?? workspaces[0]
+    if (w) await get().project(w)
+  },
+  async pick() {
+    try {
+      const w = await call<Workspace | null>('workspace_pick')
+      if (!w) return
+      set({ workspaces: [w, ...get().workspaces.filter((p) => p.id !== w.id)] })
+      await get().project(w)
+    } catch (e) {
+      notify(e)
+    }
+  },
+  async refresh() {
+    const workspaceId = get().workspace?.id
+    if (!workspaceId) return
+    const sessions = await call<Session[]>('sessions_list', { workspaceId })
+    if (get().workspace?.id === workspaceId) set({ sessions })
+  },
+  async project(workspace) {
+    localStorage.workspace = workspace.id
+    set({ workspace, id: '', sessions: [], loading: true })
+    try {
+      await get().refresh()
+      if (get().workspace?.id !== workspace.id) return
+      const rows = get().sessions,
+        first = rows.find((s) => s.id === localStorage['session:' + workspace.id]) ?? rows[0]
+      if (first) await get().activate(first.id)
+      else await get().create()
+    } catch (e) {
+      notify(e)
+      set({ loading: false })
+    }
+  },
+  async activate(id) {
+    const row = get().sessions.find((s) => s.id === id)
+    if (!row) return
+    localStorage['session:' + row.workspaceId] = id
+    set({ id, model: row.model, loading: true })
+    try {
+      if (!useChat.getState().chats[id]) {
+        const messages = merge(await call<Message[]>('sessions_messages', { sessionId: id }))
+        useChat.getState().patch(id, { messages })
+      }
+    } catch (e) {
+      notify(e)
+      if (get().id === id) set({ id: '' })
+    } finally {
+      if (get().id === id) set({ loading: false })
+    }
+  },
+  async create() {
+    const workspaceId = get().workspace?.id
+    if (!workspaceId) return get().pick()
+    try {
+      const id = await call<string>('sessions_create', { workspaceId })
+      await get().refresh()
+      await get().activate(id)
+    } catch (e) {
+      notify(e)
+      set({ loading: false })
+    }
+  },
+  async rename(sessionId, title) {
+    try {
+      await call('sessions_rename', { sessionId, title })
+      await get().refresh()
+    } catch (e) {
+      notify(e)
+    }
+  },
+  async remove(sessionId) {
+    try {
+      await call('sessions_delete', { sessionId })
+      await get().refresh()
+      useChat.setState((s) => {
+        const chats = { ...s.chats }
+        delete chats[sessionId]
+        return { chats }
+      })
+      if (sessionId === get().id) {
+        const first = get().sessions[0]
+        if (first) await get().activate(first.id)
+        else await get().create()
+      }
+    } catch (e) {
+      notify(e)
+    }
+  },
+}))

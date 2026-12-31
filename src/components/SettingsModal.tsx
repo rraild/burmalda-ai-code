@@ -1,0 +1,164 @@
+import { useEffect, useRef } from 'react'
+import { Settings2, Users, X, Mic } from 'lucide-react'
+import { useSettings } from '../stores/settingsStore'
+import { AccountsTab } from './AccountsTab'
+import { useChat } from '../stores/chatStore'
+import type { Settings } from '../lib/types'
+
+function General() {
+  const { value, save, models } = useSettings()
+  return (
+    <>
+      <h2>Общее</h2>
+      <label>
+        Тема
+        <select
+          value={value.theme}
+          onChange={(e) => save({ theme: e.target.value as Settings['theme'] })}
+        >
+          <option value="dark">Тёмная</option>
+          <option value="light">Светлая</option>
+          <option value="system">Системная</option>
+        </select>
+      </label>
+      <label>
+        Модель новых чатов
+        <select value={value.model} onChange={(e) => save({ model: e.target.value })}>
+          {models.map((m) => (
+            <option key={m}>{m}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Подтверждать команды терминала
+        <input
+          type="checkbox"
+          role="switch"
+          checked={value.confirmBash}
+          onChange={(e) => save({ confirmBash: e.target.checked })}
+        />
+      </label>
+      <p>
+        Команды запускаются с вашими правами. Они могут изменять файлы за пределами проекта и
+        обращаться к сети.
+      </p>
+    </>
+  )
+}
+function VoiceSettings() {
+  const { value, save } = useSettings()
+  return (
+    <>
+      <h2>Диктовка</h2>
+      <p>
+        TinyASR распознаёт речь на этом устройстве. При первом запуске загрузятся модели с Hugging
+        Face (около 40 МБ). Аудиозапись остаётся в оперативной памяти.
+      </p>
+      <label>
+        {value.voiceAuto ? 'Запасной язык' : 'Язык речи'}
+        <select
+          value={value.voiceLanguage}
+          onChange={(e) => save({ voiceLanguage: e.target.value as Settings['voiceLanguage'] })}
+        >
+          <option value="ru">Русский</option>
+          <option value="en">English</option>
+          <option value="uk">Українська</option>
+        </select>
+      </label>
+      <label>
+        Определять язык автоматически
+        <input
+          type="checkbox"
+          role="switch"
+          checked={value.voiceAuto}
+          onChange={(e) => save({ voiceAuto: e.target.checked })}
+        />
+      </label>
+      <label>
+        Разбивать текст на абзацы
+        <input
+          type="checkbox"
+          role="switch"
+          checked={value.voiceParagraphs}
+          onChange={(e) => save({ voiceParagraphs: e.target.checked })}
+        />
+      </label>
+      <label>
+        Отправлять после диктовки
+        <input
+          type="checkbox"
+          role="switch"
+          checked={value.voiceSend}
+          onChange={(e) => save({ voiceSend: e.target.checked })}
+        />
+      </label>
+      <p>
+        Нажмите микрофон, затем галочку для завершения. Esc отменяет запись.{' '}
+        {value.voiceSend
+          ? 'Весь черновик будет отправлен в ChatGPT сразу.'
+          : 'Текст добавится в конец черновика.'}
+      </p>
+    </>
+  )
+}
+export function SettingsModal() {
+  const notice = useChat((s) => s.notice)
+  const { tab, open } = useSettings(),
+    ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const modal = ref.current!
+    modal.showModal()
+    return () => modal.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      aria-label="Настройки"
+      onMouseDown={(e) => {
+        if (e.target === ref.current) open()
+      }}
+      onCancel={(e) => {
+        e.preventDefault()
+        open()
+      }}
+    >
+      <div className="settings">
+        <nav>
+          <h3>Настройки</h3>
+          <button
+            className={'row ' + (tab === 'general' ? 'selected' : '')}
+            onClick={() => open('general')}
+          >
+            <Settings2 />
+            Общее
+          </button>
+          <button
+            className={'row ' + (tab === 'accounts' ? 'selected' : '')}
+            onClick={() => open('accounts')}
+          >
+            <Users />
+            Аккаунты
+          </button>
+          <button
+            className={'row ' + (tab === 'voice' ? 'selected' : '')}
+            onClick={() => open('voice')}
+          >
+            <Mic />
+            Диктовка
+          </button>
+        </nav>
+        <section>
+          {tab === 'general' ? <General /> : tab === 'voice' ? <VoiceSettings /> : <AccountsTab />}
+        </section>
+        <button className="icon close" title="Закрыть (Esc)" onClick={() => open()}>
+          <X />
+        </button>
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )}
+      </div>
+    </dialog>
+  )
+}

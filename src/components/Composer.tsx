@@ -1,0 +1,108 @@
+import { ArrowUp, Square, Mic, Check, X } from 'lucide-react'
+import { microphone, useVoice } from '../stores/voiceStore'
+import { VoicePreview } from './VoicePreview'
+import { useLayoutEffect, useRef } from 'react'
+import { blank, cancel, useChat } from '../stores/chatStore'
+import { ModelPicker } from './ModelPicker'
+import { call } from '../lib/ipc'
+import { notify } from '../stores/chatStore'
+
+export function Composer({
+  id,
+  disabled,
+  model,
+  models,
+  select,
+}: {
+  id: string
+  disabled: boolean
+  model: string
+  models: string[]
+  select: (s: string) => void
+}) {
+  const { draft, run, pending, approval } = useChat((s) => s.chats[id] ?? blank)
+  const phase = useVoice((s) => s.state),
+    active = phase !== 'idle',
+    recording = phase === 'recording'
+  const answer = (allow: boolean) => {
+    useChat.getState().patch(id, { approval: undefined })
+    void call('approve_command', { runId: run, allow }).catch(notify)
+  }
+  const ref = useRef<HTMLTextAreaElement>(null)
+  const set = (draft: string) => useChat.getState().patch(id, { draft })
+  const send = () => {
+    if (!disabled && !active) void useChat.getState().send(id, draft, model)
+  }
+  useLayoutEffect(() => {
+    const box = ref.current!
+    box.style.height = 'auto'
+    box.style.height = box.scrollHeight + 'px'
+  }, [draft])
+  useLayoutEffect(() => {
+    if (!disabled && !active) ref.current?.focus()
+  }, [id, disabled, active])
+  return (
+    <div className="composer-wrap">
+      {approval && (
+        <div className="column approval">
+          <strong>Выполнить команду?</strong> · {String(approval.args?.path)}
+          <pre>{String(approval.args?.command)}</pre>
+          <button onClick={() => answer(false)}>Отклонить</button>
+          <button className="primary" onClick={() => answer(true)}>
+            Выполнить
+          </button>
+        </div>
+      )}
+      <div className="composer column">
+        <textarea
+          ref={ref}
+          rows={2}
+          value={draft}
+          disabled={disabled}
+          aria-label="Сообщение"
+          placeholder="Опишите задачу…"
+          onChange={(e) => set(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              send()
+            }
+          }}
+        />
+        <VoicePreview />
+        <div className="flex items-center gap-2">
+          <ModelPicker {...{ model, models, select }} />
+          <button
+            className={'icon mic ml-auto ' + (recording ? 'live' : '')}
+            disabled={!active && (disabled || pending || !!run)}
+            aria-pressed={active}
+            title={
+              recording
+                ? 'Завершить диктовку'
+                : active
+                  ? 'Отменить диктовку'
+                  : 'Диктовать сообщение'
+            }
+            onClick={() => microphone(id)}
+          >
+            {recording ? <Check /> : active ? <X /> : <Mic />}
+          </button>
+          {run ? (
+            <button className="send" onClick={() => cancel(run)} title="Остановить (Esc)">
+              <Square fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              className="send"
+              title="Отправить (Enter)"
+              onClick={send}
+              disabled={disabled || !draft.trim() || pending || active}
+            >
+              <ArrowUp />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
