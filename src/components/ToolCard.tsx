@@ -15,6 +15,8 @@ const labels: Record<string, string> = {
   read_file: 'Чтение',
   write_file: 'Запись',
   edit_file: 'Правка',
+  apply_patch: 'Патч',
+  webfetch: 'Загрузка страницы',
   list_dir: 'Список файлов',
   bash: 'Терминал',
   grep: 'Поиск',
@@ -48,7 +50,7 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
           ? FileText
           : t.name === 'list_dir'
             ? FolderTree
-            : t.name === 'edit_file' || t.name === 'write_file'
+            : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
               ? FilePenLine
               : Search
   return (
@@ -65,6 +67,7 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
               t.args?.url ??
               t.args?.pattern ??
               t.args?.path ??
+              (t.args?.patch ? String(t.args.patch).split('\n')[0] : undefined) ??
               t.args?.ref ??
               t.args?.selector ??
               t.args?.expression ??

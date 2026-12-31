@@ -105,15 +105,19 @@ async fn pipe(mut stream: impl AsyncRead + Unpin, tx: mpsc::Sender<String>) {
 }
 
 pub async fn run(
-    root: &Path,
     line: &str,
     seconds: u64,
+    cwd: &Path,
+    env: &[(String, String)],
     stop: &CancellationToken,
     mut emit: impl FnMut(&str),
 ) -> Result<Output> {
     ensure!(!stop.is_cancelled(), "Операция отменена");
-    let mut child = shell(line)
-        .current_dir(root)
+    let mut command = shell(line);
+    command
+        .current_dir(cwd)
+        .envs(env.iter().map(|(k, v)| (k, v)));
+    let mut child = command
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -179,7 +183,7 @@ mod tests {
             "echo начало; sleep 15"
         };
         let mut output = String::new();
-        let o = run(d.path(), line, STARTUP_TIMEOUT, &stop, |s| {
+        let o = run(line, STARTUP_TIMEOUT, d.path(), &[], &stop, |s| {
             output.push_str(s);
             if output.contains("начало") {
                 stop.cancel()
@@ -204,7 +208,7 @@ mod tests {
             $p.WaitForExit()"#;
         let mut output = String::new();
         let mut process = None;
-        let result = run(dir.path(), line, STARTUP_TIMEOUT, &stop, |s| {
+        let result = run(line, STARTUP_TIMEOUT, dir.path(), &[], &stop, |s| {
             output.push_str(s);
             if process.is_none() && output.contains('\n') {
                 let pid = output.trim().parse().unwrap();
@@ -227,7 +231,31 @@ mod tests {
     #[tokio::test]
     async fn exit_and_timeout() {
         let stop = CancellationToken::new();
-        let result = run(Path::new("."), "echo OK", STARTUP_TIMEOUT, &stop, |_| {})
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let env = vec![("BURMALDA_TEST_ENV".to_owned(), "works".to_owned())];
+        let env_line = if cfg!(windows) {
+            "Write-Output $env:BURMALDA_TEST_ENV; Write-Output (Get-Location).Path"
+        } else {
+            "echo $BURMALDA_TEST_ENV; pwd"
+        };
+        let result = run(
+            env_line,
+            STARTUP_TIMEOUT,
+            &dir.path().join("sub"),
+            &env,
+            &stop,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(
+            !result.error && result.output.contains("works"),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("sub"), "{}", result.output);
+        let result = run("echo OK", STARTUP_TIMEOUT, dir.path(), &[], &stop, |_| {})
             .await
             .unwrap();
         assert!(!result.error && result.output.contains("OK"));
@@ -237,7 +265,7 @@ mod tests {
             "sleep 10"
         };
         assert!(
-            run(Path::new("."), line, 1, &stop, |_| {})
+            run(line, 1, dir.path(), &[], &stop, |_| {})
                 .await
                 .unwrap()
                 .output

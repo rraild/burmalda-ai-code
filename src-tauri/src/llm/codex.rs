@@ -204,7 +204,7 @@ mod tests {
         );
         assert!(!h.contains_key("OpenAI-Beta"));
         assert_eq!(body["input"][0]["role"], "developer");
-        assert_eq!(body["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(body["tools"].as_array().unwrap().len(), 20);
         assert_eq!(body["reasoning"]["effort"], "high");
         let chat = types::request("s", "gpt-5.5", "low", &[], &[]);
         assert!(chat["tools"].as_array().unwrap().is_empty());
