@@ -250,6 +250,7 @@ mod tests {
         let backend = Backend {
             catalog: Default::default(),
             approvals: Default::default(),
+            grants: Default::default(),
             runs: Default::default(),
             db: crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
             client: reqwest::Client::new(),

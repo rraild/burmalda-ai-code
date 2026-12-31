@@ -25,6 +25,7 @@ pub fn replay(input: &mut Vec<Value>, parts: &[Value]) {
 }
 
 pub struct Options {
+    pub access: tools::access::Access,
     pub model: crate::llm::catalog::Model,
     pub effort: &'static str,
 }
@@ -42,7 +43,7 @@ pub async fn run(
         0,
         types::message(
             "developer",
-            &prompt::instructions(root, model, &options.model.name),
+            &prompt::instructions(root, model, &options.model.name, options.access),
         ),
     );
     let schemas = root.map_or_else(Vec::new, |_| tools::schemas());
@@ -98,10 +99,16 @@ pub async fn run(
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
             } else if let Some(root) = root {
-                if name == "bash" && !state.approve(e, root, &args, stop).await {
-                    tools::Output::fail("Запуск команды отклонён")
+                let permitted = options.access.permits(root, name, &args);
+                if !permitted && !state.approve(e, root, name, &args, stop).await {
+                    tools::Output::fail("Действие отклонено пользователем")
                 } else {
-                    tools::run(root, name, &args, stop, |chunk| {
+                    let scope = if permitted {
+                        options.access
+                    } else {
+                        tools::access::Access::Ask
+                    };
+                    tools::run(root, name, &args, stop, scope, |chunk| {
                         e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
                     })
                     .await

@@ -1,13 +1,19 @@
-use super::{Output, arg, fs};
+use super::{Access, Output, arg, fs};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
 use std::{io::Write, path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-pub fn change(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -> Result<Output> {
+pub fn change(
+    root: &Path,
+    name: &str,
+    args: &Value,
+    stop: &CancellationToken,
+    mode: Access,
+) -> Result<Output> {
     let path = arg(args, "path")?;
-    let p = fs::resolve(root, path)?;
+    let p = fs::target(root, path, mode)?;
     let exists = p.try_exists()?;
     let old = if exists { fs::text(&p)? } else { String::new() };
     let next = if name == "edit_file" {
@@ -54,7 +60,7 @@ pub fn change(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Укажите путь файла"))?;
     std::fs::create_dir_all(parent)?;
-    ensure!(fs::resolve(root, path)? == p, "Путь изменился");
+    ensure!(fs::target(root, path, mode)? == p, "Путь изменился");
     // Replace the directory entry atomically, without modifying other hard links.
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(next.as_bytes())?;
@@ -90,14 +96,15 @@ mod tests {
             "write_file",
             &json!({"path":path,"content":"a\na\n"}),
             &stop,
+            Access::Ask,
         )
         .unwrap();
         let mut args = json!({"path":path,"old_string":"a","new_string":"б"});
-        assert!(change(&root, "edit_file", &args, &stop).is_err());
+        assert!(change(&root, "edit_file", &args, &stop, Access::Ask).is_err());
         args["replace_all"] = json!(true);
-        let out = change(&root, "edit_file", &args, &stop).unwrap();
+        let out = change(&root, "edit_file", &args, &stop, Access::Ask).unwrap();
         assert!(out.diff.unwrap().contains("+б"));
         assert_eq!(fs::text(&root.join(path)).unwrap(), "б\nб\n");
-        assert!(change(&root, "edit_file", &args, &stop).is_err());
+        assert!(change(&root, "edit_file", &args, &stop, Access::Ask).is_err());
     }
 }

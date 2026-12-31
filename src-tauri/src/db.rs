@@ -89,6 +89,13 @@ impl Db {
                 "ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium'",
             )?;
         }
+        if !c
+            .prepare("SELECT * FROM sessions")?
+            .column_names()
+            .contains(&"access")
+        {
+            c.execute_batch("ALTER TABLE sessions ADD COLUMN access TEXT NOT NULL DEFAULT 'ask' CHECK(access IN ('ask','auto','full'))")?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

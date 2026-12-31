@@ -1,4 +1,4 @@
-use super::fs;
+use super::{Access, access, fs};
 use anyhow::{Context, Result, ensure};
 use globset::Glob;
 use ignore::WalkBuilder;
@@ -7,8 +7,14 @@ use serde_json::Value;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-pub fn search(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -> Result<String> {
-    let base = fs::resolve(root, args["path"].as_str().unwrap_or("."))?;
+pub fn search(
+    root: &Path,
+    name: &str,
+    args: &Value,
+    stop: &CancellationToken,
+    mode: Access,
+) -> Result<String> {
+    let base = fs::target(root, args["path"].as_str().unwrap_or("."), mode)?;
     ensure!(base.exists(), "Указанный путь не существует");
     let listing = name == "list_dir";
     ensure!(!listing || base.is_dir(), "Укажите каталог");
@@ -46,7 +52,9 @@ pub fn search(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b))
         .filter_entry(move |d| {
-            d.file_name() != ".git" && (listing || d.file_name() != "node_modules")
+            (mode != Access::Auto || !access::sensitive(d.file_name()))
+                && d.file_name() != ".git"
+                && (listing || d.file_name() != "node_modules")
         });
     if listing {
         walker.max_depth(Some(
@@ -62,7 +70,11 @@ pub fn search(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -
             continue;
         }
         let p = e.path();
-        let rel = p.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/");
         let Some(kind) = e.file_type() else { continue };
         if kind.is_symlink() {
             continue;
@@ -78,7 +90,7 @@ pub fn search(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -
                 continue;
             }
             if let Some(re) = &re {
-                let Ok(file) = fs::text(&fs::resolve(root, &rel)?) else {
+                let Ok(file) = fs::text(&fs::target(root, &rel, mode)?) else {
                     continue;
                 };
                 for (i, line) in file.lines().enumerate() {
@@ -124,7 +136,7 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "ignored.rs\n").unwrap();
         let a = json!({"pattern":"test(","case_insensitive":true,"literal":true,"include":"*.rs"});
         assert_eq!(
-            search(&root, "grep", &a, &CancellationToken::new()).unwrap(),
+            search(&root, "grep", &a, &CancellationToken::new(), Access::Auto).unwrap(),
             "a.rs:2: Test("
         );
     }
