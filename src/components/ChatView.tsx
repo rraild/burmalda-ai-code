@@ -1,4 +1,4 @@
-import { PanelLeft, Square } from 'lucide-react'
+import { PanelLeft, Square, FolderPlus } from 'lucide-react'
 import { EmptyState } from './EmptyState'
 import { AccountPill } from './AccountsTab'
 import { useAccounts } from '../stores/accountStore'
@@ -10,7 +10,7 @@ import { MessageList } from './MessageList'
 import { ModelPicker } from './ModelPicker'
 
 export function ChatView({ collapsed, show }: { collapsed: boolean; show: () => void }) {
-  const { workspace, id, model, select, sessions, loading } = useSessions(),
+  const { workspace, pick, id, model, select, sessions, loading } = useSessions(),
     models = useSettings((s) => s.models)
   const { accounts } = useAccounts(),
     account = accounts.find((a) => a.enabled && a.status === 'ok')
@@ -32,6 +32,12 @@ export function ChatView({ collapsed, show }: { collapsed: boolean; show: () => 
             </div>
           )}
         </div>
+        {!workspace && (
+          <button onClick={pick} title="Выбрать папку (Ctrl+O)">
+            <FolderPlus />
+            <span className="hidden lg:inline">Выбрать папку</span>
+          </button>
+        )}
         {run && (
           <button className="failed" onClick={() => cancel(run)}>
             <Square />

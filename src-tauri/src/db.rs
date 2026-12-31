@@ -36,7 +36,7 @@ pub struct Account {
 }
 
 impl Db {
-    pub fn new(c: Connection) -> Result<Self> {
+    pub fn new(mut c: Connection) -> Result<Self> {
         c.busy_timeout(std::time::Duration::from_secs(5))?;
         c.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;
             CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT NOT NULL,chatgpt_account_id TEXT NOT NULL,
@@ -52,6 +52,26 @@ impl Db {
             )?;
         }
         c.execute_batch(include_str!("db/schema.sql"))?;
+        if c.query_row(
+            "SELECT [notnull] FROM pragma_table_info('sessions') WHERE name='workspace_id'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            // Rebuild the parent without cascading deletes into messages and parts.
+            c.pragma_update(None, "foreign_keys", false)?;
+            let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch("CREATE TABLE sessions_new(
+                id TEXT PRIMARY KEY, workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+                title TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            ); INSERT INTO sessions_new SELECT id,workspace_id,title,model,created_at,updated_at FROM sessions ORDER BY rowid;
+            DROP TABLE sessions; ALTER TABLE sessions_new RENAME TO sessions;
+            CREATE INDEX by_workspace ON sessions(workspace_id,updated_at DESC);")?;
+            if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+                return Err(err("Нарушена целостность истории чатов"));
+            }
+            tx.commit()?;
+            c.pragma_update(None, "foreign_keys", true)?;
+        }
         if !c
             .prepare("SELECT * FROM messages")?
             .column_names()

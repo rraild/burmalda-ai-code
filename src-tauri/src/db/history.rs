@@ -87,24 +87,25 @@ impl Db {
         let mut q = db.prepare("SELECT id,name,path FROM workspaces ORDER BY rowid DESC")?;
         Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<_>>()?)
     }
-    pub fn root(&self, session: &str) -> Result<PathBuf> {
-        let p: String = self.conn()?.query_row(
-            "SELECT path FROM sessions s JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?",
+    pub fn root(&self, session: &str) -> Result<Option<PathBuf>> {
+        let p: Option<String> = self.conn()?.query_row(
+            "SELECT path FROM sessions s LEFT JOIN workspaces w ON w.id=s.workspace_id WHERE s.id=?",
             [session],
             |r| r.get(0),
         )?;
+        let Some(p) = p else { return Ok(None) };
         let root = PathBuf::from(p);
         if !root.is_dir() || dunce::canonicalize(&root)? != root {
             return Err(err("Папка проекта перемещена или недоступна"));
         }
-        Ok(root)
+        Ok(Some(root))
     }
-    pub fn sessions(&self, w: &str) -> Result<Vec<Value>> {
+    pub fn sessions(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT id,title,model,updated_at FROM sessions WHERE workspace_id=? ORDER BY updated_at DESC,rowid DESC")?;
-        Ok(q.query_map([w],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"workspaceId":w,"updatedAt":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<_>>()?)
+        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
+        Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?})))?.collect::<rusqlite::Result<_>>()?)
     }
-    pub fn create(&self, w: &str) -> Result<String> {
+    pub fn create(&self, w: Option<&str>) -> Result<String> {
         let key = id();
         let model = self.settings()?.model;
         self.conn()?.execute(
@@ -221,13 +222,38 @@ impl Db {
 mod tests {
     use super::*;
     #[test]
+    fn migrate_workspace_keeps_history_and_foreign_keys() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(&include_str!("schema.sql").replace(
+            "workspace_id TEXT REFERENCES",
+            "workspace_id TEXT NOT NULL REFERENCES",
+        ))
+        .unwrap();
+        c.execute_batch("INSERT INTO workspaces VALUES('w','folder','.',1);
+            INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at) VALUES('s','w','test','gpt-5.5',1,1);
+            INSERT INTO messages(id,session_id,role,seq,created_at) VALUES('m','s','user',0,1);
+            INSERT INTO parts VALUES('p','m',0,'text','{\"type\":\"text\",\"text\":\"hello\"}');").unwrap();
+        let db = Db::new(c).unwrap();
+        let id = db.create(None).unwrap();
+        assert!(db.root(&id).unwrap().is_none());
+        assert_eq!(db.sessions().unwrap().len(), 2);
+        assert_eq!(db.messages("s").unwrap()[0].parts[0]["text"], "hello");
+        assert!(db.create(Some("missing")).is_err());
+        db.conn()
+            .unwrap()
+            .execute("DELETE FROM workspaces", [])
+            .unwrap();
+        assert!(db.root("s").unwrap().is_none());
+        assert_eq!(db.messages("s").unwrap().len(), 1);
+    }
+    #[test]
     fn replay_after_restart() {
         let d = tempfile::tempdir().unwrap();
         let open =
             || Db::new(rusqlite::Connection::open(d.path().join("test.db")).unwrap()).unwrap();
         let db = open();
         let w = db.workspace(d.path()).unwrap();
-        let s = db.create(w["id"].as_str().unwrap()).unwrap();
+        let s = db.create(w["id"].as_str()).unwrap();
         db.append(
             &s,
             "user",
@@ -263,9 +289,6 @@ mod tests {
                 .unwrap()
                 .contains("opaque")
         );
-        assert_eq!(
-            db.sessions(w["id"].as_str().unwrap()).unwrap()[0]["title"],
-            "Пример"
-        );
+        assert_eq!(db.sessions().unwrap()[0]["title"], "Пример");
     }
 }

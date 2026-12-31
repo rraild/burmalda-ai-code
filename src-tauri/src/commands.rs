@@ -162,12 +162,31 @@ pub fn workspace_list(state: State<Backend>) -> Result<Vec<Value>> {
     state.db.workspaces()
 }
 #[tauri::command]
-pub fn sessions_list(state: State<Backend>, workspace_id: String) -> Result<Vec<Value>> {
-    state.db.sessions(&workspace_id)
+pub fn sessions_list(state: State<Backend>) -> Result<Vec<Value>> {
+    state.db.sessions()
 }
 #[tauri::command]
-pub fn sessions_create(state: State<Backend>, workspace_id: String) -> Result<String> {
-    state.db.create(&workspace_id)
+pub fn sessions_create(state: State<Backend>, workspace_id: Option<String>) -> Result<String> {
+    state.db.create(workspace_id.as_deref())
+}
+#[tauri::command]
+pub async fn sessions_workspace(
+    state: State<'_, Backend>,
+    session_id: String,
+    workspace_id: Option<String>,
+) -> Result<()> {
+    let runs = state.runs.lock().await;
+    if runs.values().any(|(s, _)| s == &session_id) {
+        return Err(err("Остановите генерацию перед сменой папки"));
+    }
+    if state.db.conn()?.execute(
+        "UPDATE sessions SET workspace_id=? WHERE id=?",
+        rusqlite::params![workspace_id, session_id],
+    )? == 0
+    {
+        return Err(err("Чат не найден"));
+    }
+    Ok(())
 }
 #[tauri::command]
 pub fn sessions_rename(state: State<Backend>, session_id: String, title: String) -> Result<()> {
@@ -250,7 +269,8 @@ pub async fn send_message(
     e.emit("run_started", json!({}));
     tauri::async_runtime::spawn(async move {
         let state = e.app.state::<Backend>();
-        let result = crate::agent::runner::run(&state, &e, &root, &model, input, &stop).await;
+        let result =
+            crate::agent::runner::run(&state, &e, root.as_deref(), &model, input, &stop).await;
         let payload = match &result {
             Ok(()) => json!({"status":"ok"}),
             Err(crate::error::Error::Cancelled) => json!({"status":"cancelled"}),

@@ -72,6 +72,7 @@ pub fn run() {
             workspace_list,
             sessions_list,
             sessions_create,
+            sessions_workspace,
             sessions_rename,
             sessions_delete,
             sessions_messages,
