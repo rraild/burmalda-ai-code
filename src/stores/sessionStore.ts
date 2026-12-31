@@ -51,6 +51,22 @@ function handleTodos(id: string, todos: Todo[]) {
   const chat = useChat.getState().chats[id]
   if (!chat) useChat.getState().patch(id, { todos })
 }
+type StoredContext = { tokens: number; limit: number; compacted: boolean }
+// Restores the saved context meter after a restart. A live run keeps its own
+// state (a running compaction must not be overwritten by the database).
+function handleContext(id: string, data: StoredContext | null) {
+  if (!data || data.tokens <= 0) return
+  const chat = useChat.getState().chats[id]
+  if (chat?.context?.compacting) return
+  useChat.getState().patch(id, {
+    context: {
+      tokens: data.tokens,
+      limit: data.limit,
+      compacted: data.compacted,
+      compacting: false,
+    },
+  })
+}
 export const useSessions = create<Sessions>((set, get) => ({
   workspaces: [],
   sessions: [],
@@ -127,11 +143,13 @@ export const useSessions = create<Sessions>((set, get) => ({
     })
     try {
       const cached = useChat.getState().chats[id]
-      const [loaded, todos] = await Promise.all([
+      const [loaded, todos, context] = await Promise.all([
         cached ? null : call<Message[]>('sessions_messages', { sessionId: id }),
         call<Todo[]>('todos_list', { sessionId: id }).catch(() => cached?.todos ?? []),
+        call<StoredContext>('context_get', { sessionId: id }).catch(() => null),
       ])
       handleTodos(id, todos)
+      handleContext(id, context)
       if (loaded) {
         const merged = merge(loaded)
         useChat.getState().patch(id, {

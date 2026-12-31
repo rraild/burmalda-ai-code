@@ -101,6 +101,7 @@ pub fn run() {
             approve_command,
             answer_question,
             todos_list,
+            context_get,
             workspace_pick,
             workspace_add,
             workspace_list,

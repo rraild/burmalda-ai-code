@@ -1,0 +1,500 @@
+use crate::{
+    error::{Result, err},
+    llm::types,
+};
+use serde_json::Value;
+
+// Auto-compaction starts when the known context size reaches this share of the
+// model window. The newest part that fits `KEEP_FRACTION` stays verbatim.
+pub const COMPACT_AT: f64 = 0.8;
+pub const KEEP_FRACTION: f64 = 0.25;
+pub const MAX_SUMMARY_CHARS: usize = 20_000;
+const MIN_KEEP_TOKENS: usize = 512;
+const CHUNK_CHARS: usize = 48_000;
+const IMAGE_TOKENS: usize = 1_500;
+const MAX_MESSAGE_CHARS: usize = 6_000;
+const MAX_OUTPUT_CHARS: usize = 4_000;
+const MAX_REASONING_CHARS: usize = 1_500;
+const MAX_ARGS_CHARS: usize = 2_000;
+
+pub const SUMMARY_PROMPT: &str = "Ты сжимаешь историю чата AI-агента для программирования в краткую сводку. Сохрани: запросы и ограничения пользователя, принятые решения, изменённые и прочитанные файлы с путями, результаты команд и проверок, незавершённые задачи и важные детали, без которых нельзя продолжить работу. Не выдумывай факты и не теряй незавершённые шаги. Если дана предыдущая сводка — объедини её с новым фрагментом в одну сводку. Пиши по-русски, структурированно, не длиннее 2000 слов.";
+
+// A boundary is the first input item that belongs to one stored chat message
+// (or, for a child agent, one tool-loop step). Splitting is only allowed at
+// boundaries so function calls stay paired with their outputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Boundary {
+    pub start: usize,
+    pub seq: Option<i64>,
+    pub user: bool,
+}
+
+pub fn estimate_text(text: &str) -> usize {
+    let chars = text.chars().count();
+    if chars == 0 { 0 } else { chars / 3 + 1 }
+}
+
+fn estimate_content(content: &Value) -> usize {
+    match content {
+        Value::String(text) => estimate_text(text),
+        Value::Array(parts) => parts
+            .iter()
+            .map(|part| match part["type"].as_str().unwrap_or_default() {
+                "input_image" | "image_url" => IMAGE_TOKENS,
+                _ => estimate_text(part["text"].as_str().unwrap_or_default()) + 2,
+            })
+            .sum(),
+        Value::Null => 0,
+        other => estimate_text(&other.to_string()),
+    }
+}
+
+fn estimate_item(item: &Value) -> usize {
+    match item["type"].as_str().unwrap_or_default() {
+        "message" => 4 + estimate_content(&item["content"]),
+        "function_call" => {
+            8 + estimate_text(item["name"].as_str().unwrap_or_default())
+                + estimate_text(item["arguments"].as_str().unwrap_or_default())
+        }
+        "function_call_output" => 8 + estimate_content(&item["output"]),
+        "reasoning" => {
+            let summaries = item["summary"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|part| estimate_text(part["text"].as_str().unwrap_or_default()))
+                .sum::<usize>();
+            // Encrypted reasoning is sent back as-is and takes real context too.
+            summaries + estimate_text(item["encrypted_content"].as_str().unwrap_or_default())
+        }
+        _ => estimate_text(&item.to_string()),
+    }
+}
+
+// Rough token count for a slice of model input. Image data URLs are counted
+// as an image, not as text. Used for split budgets and as a fallback before
+// the provider reports real usage.
+pub fn estimate_tokens(items: &[Value]) -> usize {
+    items.iter().map(estimate_item).sum::<usize>() + items.len() * 2
+}
+
+pub fn threshold(limit: usize) -> usize {
+    (limit as f64 * COMPACT_AT) as usize
+}
+
+pub fn should_compact(tokens: usize, limit: usize) -> bool {
+    limit > 0 && tokens >= threshold(limit)
+}
+
+// Picks the boundary index `k` where the kept suffix starts. Everything before
+// `bounds[k].start` is summarized, everything from it stays verbatim.
+pub fn choose_split(input: &[Value], bounds: &[Boundary], limit: usize) -> Option<usize> {
+    if bounds.len() < 2 || limit == 0 {
+        return None;
+    }
+    let budget = ((limit as f64 * KEEP_FRACTION) as usize).max(MIN_KEEP_TOKENS);
+    let fits = |k: usize| estimate_tokens(&input[bounds[k].start..]) <= budget;
+    // Prefer a user message boundary so whole turns stay together and the
+    // suffix begins with the user's request.
+    for (k, bound) in bounds.iter().enumerate().skip(1) {
+        if bound.user && fits(k) {
+            return Some(k);
+        }
+    }
+    if let Some(u) = (1..bounds.len()).rev().find(|&k| bounds[k].user) {
+        // The latest turn alone is over budget: keep its newest steps only.
+        if !fits(u)
+            && let Some(k) = ((u + 1)..bounds.len()).find(|&k| fits(k))
+        {
+            return Some(k);
+        }
+        return Some(u);
+    }
+    // One long turn or a child agent: keep the newest steps that fit.
+    (1..bounds.len())
+        .find(|&k| fits(k))
+        .or(Some(bounds.len() - 1))
+}
+
+// Replaces the summarized prefix with one developer summary item right after
+// the system prompt (`input[0]`). Returns the seq of the last summarized chat
+// message, if the boundary came from the database.
+pub fn apply(
+    input: &mut Vec<Value>,
+    bounds: &mut Vec<Boundary>,
+    k: usize,
+    summary: &str,
+) -> Option<i64> {
+    if input.is_empty() || k == 0 || k >= bounds.len() {
+        return None;
+    }
+    let split = bounds[k].start;
+    if split <= 1 || split >= input.len() {
+        return None;
+    }
+    let upto = bounds[k - 1].seq;
+    let mut next = Vec::with_capacity(input.len() - split + 2);
+    next.push(input[0].clone());
+    next.push(types::summary_message(summary));
+    next.extend_from_slice(&input[split..]);
+    let shift = 2isize - split as isize;
+    *bounds = bounds[k..]
+        .iter()
+        .map(|b| Boundary {
+            start: (b.start as isize + shift) as usize,
+            seq: b.seq,
+            user: b.user,
+        })
+        .collect();
+    *input = next;
+    upto
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push_str("\n… сокращено");
+    out
+}
+
+pub fn clip_summary(text: &str) -> String {
+    clip(text.trim(), MAX_SUMMARY_CHARS)
+}
+
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .map(|part| match part["type"].as_str().unwrap_or_default() {
+                "input_image" | "image_url" | "image" => "[изображение]".to_owned(),
+                _ => part["text"].as_str().unwrap_or_default().to_owned(),
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+// Human-readable transcript of model input items for the summarizer. Tool
+// outputs and long messages are clipped per entry so one huge command cannot
+// dominate the transcript.
+pub fn transcript_entries(items: &[Value]) -> Vec<String> {
+    let mut entries = Vec::new();
+    for item in items {
+        let entry = match item["type"].as_str().unwrap_or_default() {
+            "message" => {
+                let role = match item["role"].as_str().unwrap_or_default() {
+                    "user" => "Пользователь",
+                    "assistant" => "Ассистент",
+                    "developer" | "system" => "Инструкции",
+                    other => other,
+                };
+                let text = content_text(&item["content"]);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                format!("[{role}]\n{}", clip(&text, MAX_MESSAGE_CHARS))
+            }
+            "function_call" => {
+                let name = item["name"].as_str().unwrap_or_default();
+                let arguments = item["arguments"].as_str().unwrap_or_default();
+                format!(
+                    "[Вызов инструмента {name}]\n{}",
+                    clip(arguments, MAX_ARGS_CHARS)
+                )
+            }
+            "function_call_output" => {
+                let text = content_text(&item["output"]);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                format!("[Результат инструмента]\n{}", clip(&text, MAX_OUTPUT_CHARS))
+            }
+            "reasoning" => {
+                let text = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if text.trim().is_empty() {
+                    continue;
+                }
+                format!("[Размышления]\n{}", clip(text.trim(), MAX_REASONING_CHARS))
+            }
+            _ => continue,
+        };
+        entries.push(entry);
+    }
+    entries
+}
+
+pub fn chunk_entries(entries: &[String]) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+    for entry in entries {
+        let chars = entry.chars().count();
+        if !current.is_empty() && current_chars + chars + 2 > CHUNK_CHARS {
+            chunks.push(std::mem::take(&mut current));
+            current_chars = 0;
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+            current_chars += 2;
+        }
+        current.push_str(entry);
+        current_chars += chars;
+        if current_chars >= CHUNK_CHARS {
+            chunks.push(std::mem::take(&mut current));
+            current_chars = 0;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+// Rolled summary: every chunk is merged with the summary of all previous
+// chunks, so even a long history is covered by bounded model requests.
+pub async fn summarize<F, Fut>(chunks: Vec<String>, mut call: F) -> Result<String>
+where
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = Result<String>>,
+{
+    if chunks.is_empty() {
+        return Err(err("Нет данных для сжатия контекста"));
+    }
+    let mut summary = String::new();
+    for chunk in chunks {
+        let prompt = if summary.is_empty() {
+            format!("Фрагмент истории:\n\n{chunk}")
+        } else {
+            format!("Предыдущая сводка:\n\n{summary}\n\nНовый фрагмент истории:\n\n{chunk}")
+        };
+        let next = call(prompt).await?;
+        let next = next.trim();
+        if next.is_empty() {
+            return Err(err("Модель вернула пустую сводку"));
+        }
+        summary = clip_summary(next);
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Error;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    fn user(text: &str) -> Value {
+        types::message("user", text)
+    }
+    fn assistant(text: &str) -> Value {
+        types::message("assistant", text)
+    }
+    fn call(id: &str, name: &str, args: &str) -> Value {
+        json!({"type":"function_call","call_id":id,"name":name,"arguments":args})
+    }
+    fn output(id: &str, text: &str) -> Value {
+        json!({"type":"function_call_output","call_id":id,"output":text})
+    }
+
+    #[test]
+    fn estimates_text_images_and_tool_results() {
+        let items = [
+            user(&"я".repeat(300)),
+            json!({"type":"message","role":"user","content":[{"type":"input_image","image_url":format!("data:image/png;base64,{}", "A".repeat(50_000))}]}),
+            call("c1", "bash", "{\"command\":\"dir\"}"),
+            output("c1", &"x".repeat(300)),
+        ];
+        let n = estimate_tokens(&items);
+        assert!(n >= 1_500 + 100 + 100, "{n}");
+        assert!(n < 3_000, "image data URL must not be counted as text: {n}");
+        assert!(should_compact(threshold(1000) + 1, 1000));
+        assert!(!should_compact(threshold(1000) - 1, 1000));
+        assert!(!should_compact(10_000, 0));
+        assert_eq!(estimate_tokens(&[]), 0);
+    }
+
+    #[test]
+    fn keeps_recent_turn_within_budget_and_summarizes_old_ones() {
+        // limit 10_000 -> keep budget 2500 tokens (~7500 chars).
+        let mut input = vec![types::message("developer", "system")];
+        let mut bounds = Vec::new();
+        for (i, size) in [9000usize, 9000, 1200].into_iter().enumerate() {
+            let start = input.len();
+            input.push(user(&format!("turn{i} {}", "a".repeat(size))));
+            let step = input.len();
+            input.push(assistant(&"b".repeat(300)));
+            bounds.push(Boundary {
+                start,
+                seq: Some(i as i64 * 2),
+                user: true,
+            });
+            bounds.push(Boundary {
+                start: step,
+                seq: Some(i as i64 * 2 + 1),
+                user: false,
+            });
+        }
+        // Last user turn fits the budget; the first two are old enough to summarize.
+        let k = choose_split(&input, &bounds, 10_000).unwrap();
+        assert_eq!(bounds[k].seq, Some(4));
+        assert!(bounds[k].user);
+        let upto = apply(&mut input, &mut bounds, k, "сводка").unwrap();
+        assert_eq!(upto, 3);
+        assert_eq!(input[0]["role"], "developer");
+        assert!(
+            input[1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("сводка")
+        );
+        assert!(
+            input[2]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("turn2")
+        );
+        assert!(!serde_json::to_string(&input).unwrap().contains("turn0"));
+        // Remaining boundaries point into the new input and keep their seqs.
+        assert_eq!(bounds[0].seq, Some(4));
+        assert_eq!(bounds[0].start, 2);
+        assert_eq!(bounds[1].seq, Some(5));
+        assert_eq!(bounds[1].start, 3);
+        assert!(
+            input[bounds[0].start]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("turn2")
+        );
+    }
+
+    #[test]
+    fn splits_inside_one_huge_turn_when_its_steps_do_not_fit() {
+        let mut input = vec![types::message("developer", "system")];
+        let mut bounds = vec![Boundary {
+            start: 1,
+            seq: Some(0),
+            user: true,
+        }];
+        input.push(user(&"a".repeat(1500)));
+        for i in 1..=4 {
+            bounds.push(Boundary {
+                start: input.len(),
+                seq: Some(i),
+                user: false,
+            });
+            input.push(call(&format!("c{i}"), "bash", "{}"));
+            input.push(output(&format!("c{i}"), &"r".repeat(900)));
+        }
+        let k = choose_split(&input, &bounds, 2_000).unwrap();
+        assert!(k > 1, "cut inside the long turn: {k}");
+        // limit 2000 -> keep budget max(500, MIN_KEEP_TOKENS = 512).
+        assert!(estimate_tokens(&input[bounds[k].start..]) <= 512);
+        // Without any fitting step the newest boundary is the last resort.
+        let mut huge = input.clone();
+        for item in &mut huge[bounds[k].start..] {
+            *item = output("cx", &"z".repeat(6_000));
+        }
+        assert_eq!(choose_split(&huge, &bounds, 2_000), Some(bounds.len() - 1));
+    }
+
+    #[test]
+    fn does_not_compact_without_an_older_message() {
+        let mut input = vec![types::message("developer", "system"), user("hi")];
+        let mut bounds = vec![Boundary {
+            start: 1,
+            seq: Some(0),
+            user: true,
+        }];
+        assert_eq!(choose_split(&input, &bounds, 100), None);
+        assert_eq!(apply(&mut input, &mut bounds, 0, "x"), None);
+        assert!(input.len() == 2);
+        // A summary item alone plus the first stored message still cannot split.
+        bounds[0].start = 2;
+        input.insert(1, types::summary_message("old"));
+        assert_eq!(choose_split(&input, &bounds, 100), None);
+    }
+
+    #[test]
+    fn transcript_formats_all_item_kinds_and_clips_long_outputs() {
+        let items = [
+            user("найди файл"),
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":"фото"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}),
+            json!({"type":"reasoning","encrypted_content":"opaque","summary":[{"type":"summary_text","text":"думаю"}]}),
+            json!({"type":"reasoning","encrypted_content":"only-secret"}),
+            call("c1", "read_file", "{\"path\":\"a.txt\"}"),
+            output("c1", &"x".repeat(MAX_OUTPUT_CHARS + 100)),
+            json!({"type":"function_call_output","call_id":"c2","output":[{"type":"input_text","text":"снимок"},{"type":"input_image","image_url":"data:..."}]}),
+            json!({"type":"unknown"}),
+        ];
+        let entries = transcript_entries(&items);
+        assert_eq!(entries.len(), 6, "{entries:?}");
+        assert_eq!(entries[0], "[Пользователь]\nнайди файл");
+        assert!(entries[1].contains("[изображение]"));
+        assert_eq!(entries[2], "[Размышления]\nдумаю");
+        assert_eq!(
+            entries[3],
+            "[Вызов инструмента read_file]\n{\"path\":\"a.txt\"}"
+        );
+        assert!(entries[4].starts_with("[Результат инструмента]\nxxx"));
+        assert!(entries[4].ends_with("… сокращено"));
+        assert!(entries[5].contains("снимок") && entries[5].contains("[изображение]"));
+        assert!(!serde_json::to_string(&entries).unwrap().contains("opaque"));
+    }
+
+    #[tokio::test]
+    async fn chunks_split_by_entries_and_summary_rolls_forward() {
+        let entries = vec!["a".repeat(CHUNK_CHARS - 10), "b".repeat(20), "c".repeat(20)];
+        let chunks = chunk_entries(&entries);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[0].starts_with('a') && !chunks[0].contains('b'));
+        assert!(chunks[1].contains('b') && chunks[1].contains('c'));
+        assert!(chunk_entries(&[]).is_empty());
+
+        let seen = RefCell::new(Vec::new());
+        let summary = summarize(chunks, |prompt| {
+            seen.borrow_mut().push(prompt);
+            let answer = if seen.borrow().len() == 1 {
+                "первая сводка".to_owned()
+            } else {
+                "итоговая сводка".to_owned()
+            };
+            async move { Ok(answer) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(summary, "итоговая сводка");
+        let calls = seen.into_inner();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].starts_with("Фрагмент истории:"));
+        assert!(calls[1].contains("Предыдущая сводка:\n\nпервая сводка"));
+        assert!(calls[1].contains("Новый фрагмент истории:"));
+
+        let empty = summarize(vec!["x".into()], |_| async { Ok("   ".to_owned()) }).await;
+        assert!(empty.unwrap_err().to_string().contains("пустую сводку"));
+        assert!(
+            summarize(Vec::new(), |_| async { Ok(String::new()) })
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn clips_long_summaries() {
+        let long = clip_summary(&"я".repeat(MAX_SUMMARY_CHARS + 10));
+        assert!(long.ends_with("\n… сокращено"));
+        assert_eq!(clip_summary("  коротко  "), "коротко");
+        assert!(matches!(Error::Cancelled, Error::Cancelled));
+    }
+}

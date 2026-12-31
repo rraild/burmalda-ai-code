@@ -1,6 +1,6 @@
 use super::{Db, id, now};
 use crate::{
-    agent::runner,
+    agent::{compact, runner},
     attachments,
     error::{Result, err},
     llm::{catalog, types},
@@ -46,6 +46,8 @@ impl Default for Settings {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     id: String,
+    #[serde(skip)]
+    seq: i64,
     role: String,
     model: Option<String>,
     created_at: i64,
@@ -454,10 +456,10 @@ impl Db {
         )?;
         Ok(())
     }
-    fn read(&self, session: &str, raw: bool) -> Result<Vec<Message>> {
+    fn read(&self, session: &str, raw: bool, after_seq: i64) -> Result<Vec<Message>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data,m.model,m.status FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') ORDER BY m.seq,p.seq")?;
-        let mut rows = q.query(params![session, raw])?;
+        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data,m.model,m.status,m.seq FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') AND m.seq>? ORDER BY m.seq,p.seq")?;
+        let mut rows = q.query(params![session, raw, after_seq])?;
         let mut messages: Vec<Message> = Vec::new();
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
@@ -468,6 +470,7 @@ impl Db {
                     created_at: r.get(2)?,
                     model: r.get(4)?,
                     status: r.get(5)?,
+                    seq: r.get(6)?,
                     parts: vec![],
                 })
             }
@@ -480,7 +483,7 @@ impl Db {
         Ok(messages)
     }
     pub fn messages(&self, session: &str) -> Result<Vec<Message>> {
-        self.read(session, false)
+        self.read(session, false, -1)
     }
     // The plan is a single JSON array per chat, replaced as a whole by todowrite.
     pub fn todos(&self, session: &str) -> Result<Vec<Value>> {
@@ -504,13 +507,109 @@ impl Db {
         )?;
         Ok(())
     }
+    pub fn message_seq(&self, message: &str) -> Result<Option<i64>> {
+        Ok(self
+            .conn()?
+            .query_row("SELECT seq FROM messages WHERE id=?", [message], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+    pub fn compaction(&self, session: &str) -> Result<Option<(String, i64)>> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT summary,upto_seq FROM compactions WHERE session_id=?",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+    pub fn compacted(&self, session: &str) -> bool {
+        self.compaction(session).ok().flatten().is_some()
+    }
+    // A compaction only moves forward: a late save with an older seq is ignored.
+    pub fn save_compaction(
+        &self,
+        session: &str,
+        summary: &str,
+        upto_seq: i64,
+        tokens: usize,
+        limit: usize,
+    ) -> Result<()> {
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT INTO compactions(session_id,summary,upto_seq,updated_at) VALUES(?,?,?,?)
+             ON CONFLICT(session_id) DO UPDATE SET summary=excluded.summary,upto_seq=excluded.upto_seq,updated_at=excluded.updated_at
+             WHERE excluded.upto_seq>compactions.upto_seq",
+            params![session, summary, upto_seq, now()],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "INSERT INTO session_context(session_id,tokens,limit_tokens,updated_at) VALUES(?,?,?,?)
+                 ON CONFLICT(session_id) DO UPDATE SET tokens=excluded.tokens,limit_tokens=excluded.limit_tokens,updated_at=excluded.updated_at",
+                params![session, tokens as i64, limit as i64, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn save_context_tokens(&self, session: &str, tokens: usize, limit: usize) -> Result<()> {
+        self.conn()?.execute(
+            "INSERT INTO session_context(session_id,tokens,limit_tokens,updated_at) VALUES(?,?,?,?)
+             ON CONFLICT(session_id) DO UPDATE SET tokens=excluded.tokens,limit_tokens=excluded.limit_tokens,updated_at=excluded.updated_at",
+            params![session, tokens as i64, limit as i64, now()],
+        )?;
+        Ok(())
+    }
+    pub fn context_tokens(&self, session: &str) -> Result<Option<usize>> {
+        let tokens: Option<i64> = self
+            .conn()?
+            .query_row(
+                "SELECT tokens FROM session_context WHERE session_id=?",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(tokens.map(|n| n.max(0) as usize))
+    }
+    pub fn context_state(&self, session: &str) -> Result<Value> {
+        let (tokens, limit): (i64, i64) = self
+            .conn()?
+            .query_row(
+                "SELECT tokens,limit_tokens FROM session_context WHERE session_id=?",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 0));
+        Ok(json!({
+            "tokens": tokens.max(0) as usize,
+            "limit": limit.max(0) as usize,
+            "compacted": self.compacted(session)
+        }))
+    }
     // Queued messages are not part of the model context until they are sent.
-    pub fn input(&self, session: &str, store: &attachments::Store) -> Result<Vec<Value>> {
+    // Compacted messages are replaced by one summary item; boundaries map the
+    // remaining replay items back to stored messages for the next compaction.
+    pub fn context(
+        &self,
+        session: &str,
+        store: &attachments::Store,
+    ) -> Result<(Vec<Value>, Vec<compact::Boundary>)> {
+        let compaction = self.compaction(session)?;
+        let after = compaction.as_ref().map(|c| c.1).unwrap_or(-1);
         let mut items = vec![];
-        for m in self.read(session, true)? {
+        let mut bounds = vec![];
+        if let Some((summary, _)) = &compaction {
+            items.push(types::summary_message(summary));
+        }
+        for m in self.read(session, true, after)? {
             if m.status == "queued" {
                 continue;
             }
+            let start = items.len();
             if m.role == "user" {
                 items.push(types::user_input(&m.parts, |id| {
                     store.read_data_url(id).ok()
@@ -518,8 +617,19 @@ impl Db {
             } else {
                 runner::replay(&mut items, &m.parts)
             }
+            if items.len() > start {
+                bounds.push(compact::Boundary {
+                    start,
+                    seq: Some(m.seq),
+                    user: m.role == "user",
+                });
+            }
         }
-        Ok(items)
+        Ok((items, bounds))
+    }
+    #[cfg(test)]
+    pub fn input(&self, session: &str, store: &attachments::Store) -> Result<Vec<Value>> {
+        Ok(self.context(session, store)?.0)
     }
 }
 
@@ -841,5 +951,72 @@ mod tests {
             .execute("DELETE FROM messages WHERE id='img-1'", [])
             .unwrap();
         assert!(db.attachment_files().unwrap().is_empty());
+    }
+    #[test]
+    fn compaction_replaces_old_messages_with_summary_and_tracks_context() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let (w, _) = db.ensure_default_workspace(&d.path().join("def")).unwrap();
+        let s = db.create(Some(&w)).unwrap();
+        db.append_message(
+            "u1",
+            &s,
+            "user",
+            &[json!({"type":"text","text":"first"})],
+            "gpt-5.5",
+            "sent",
+        )
+        .unwrap();
+        let raw = json!({"type":"raw_output","items":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}]});
+        db.append_message("a1", &s, "assistant", &[raw], "gpt-5.5", "sent")
+            .unwrap();
+        db.append_message(
+            "u2",
+            &s,
+            "user",
+            &[json!({"type":"text","text":"later"})],
+            "gpt-5.5",
+            "sent",
+        )
+        .unwrap();
+        assert_eq!(db.message_seq("u1").unwrap(), Some(0));
+        assert_eq!(db.message_seq("a1").unwrap(), Some(1));
+        assert_eq!(db.message_seq("u2").unwrap(), Some(2));
+        assert_eq!(db.message_seq("missing").unwrap(), None);
+        assert!(!db.compacted(&s));
+        assert_eq!(
+            db.context_state(&s).unwrap(),
+            json!({"tokens": 0, "limit": 0, "compacted": false})
+        );
+        db.save_compaction(&s, "краткая сводка", 1, 1200, 128_000)
+            .unwrap();
+        assert!(db.compacted(&s));
+        assert_eq!(
+            db.context_state(&s).unwrap(),
+            json!({"tokens": 1200, "limit": 128_000, "compacted": true})
+        );
+        let store = test_store();
+        let (items, bounds) = db.context(&s, &store).unwrap();
+        let text = serde_json::to_string(&items).unwrap();
+        assert!(text.contains("краткая сводка"));
+        assert!(text.contains("later"));
+        assert!(!text.contains("first"));
+        assert!(!text.contains("reply"));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["role"], "developer");
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].seq, Some(2));
+        assert!(bounds[0].user);
+        // Older compactions arriving late cannot move the split backwards.
+        db.save_compaction(&s, "устаревшая", 0, 5, 1).unwrap();
+        assert_eq!(db.compaction(&s).unwrap().unwrap().0, "краткая сводка");
+        assert_eq!(db.context_tokens(&s).unwrap(), Some(1200));
+        db.save_context_tokens(&s, 2400, 128_000).unwrap();
+        assert_eq!(db.context_tokens(&s).unwrap(), Some(2400));
+        assert_eq!(
+            db.messages(&s).unwrap().len(),
+            2,
+            "visible transcript is not hidden by compaction"
+        );
     }
 }

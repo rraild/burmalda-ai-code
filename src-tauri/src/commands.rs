@@ -392,6 +392,10 @@ pub fn todos_list(state: State<Backend>, session_id: String) -> Result<Vec<Value
     state.db.todos(&session_id)
 }
 #[tauri::command]
+pub fn context_get(state: State<Backend>, session_id: String) -> Result<Value> {
+    state.db.context_state(&session_id)
+}
+#[tauri::command]
 pub fn settings_get(state: State<Backend>) -> Result<db::Settings> {
     state.db.settings()
 }
@@ -409,6 +413,7 @@ pub async fn cancel_run(state: State<'_, Backend>, run_id: String) -> Result<()>
 }
 type Runs = std::collections::HashMap<String, (String, CancellationToken)>;
 type RunOptions = crate::agent::runner::Options;
+type Bounds = Vec<crate::agent::compact::Boundary>;
 
 // Builds the model context from already sent messages. Callers hold the runs lock
 // and push the new user message afterwards so it is never duplicated.
@@ -416,7 +421,7 @@ async fn prepare(
     state: &Backend,
     session_id: &str,
     model: &str,
-) -> Result<(std::path::PathBuf, bool, RunOptions, Vec<Value>)> {
+) -> Result<(std::path::PathBuf, bool, RunOptions, Vec<Value>, Bounds)> {
     let info = state
         .catalog
         .lock()
@@ -436,12 +441,28 @@ async fn prepare(
         access: Access::from_db(&access),
         model: info,
     };
-    Ok((
-        root,
-        default_workspace,
-        options,
-        state.db.input(session_id, &state.attachments)?,
-    ))
+    let (input, bounds) = state.db.context(session_id, &state.attachments)?;
+    Ok((root, default_workspace, options, input, bounds))
+}
+
+// Appends the new user message to the model input and tracks its stored seq so
+// a later compaction can replace it with a summary.
+fn push_user(
+    state: &Backend,
+    input: &mut Vec<Value>,
+    bounds: &mut Bounds,
+    parts: &[Value],
+    seq: Option<i64>,
+) {
+    let start = input.len();
+    input.push(types::user_input(parts, |id| {
+        state.attachments.read_data_url(id).ok()
+    }));
+    bounds.push(crate::agent::compact::Boundary {
+        start,
+        seq,
+        user: true,
+    });
 }
 
 struct Started {
@@ -454,6 +475,7 @@ struct Started {
     default_workspace: bool,
     options: RunOptions,
     input: Vec<Value>,
+    bounds: Bounds,
 }
 
 struct Launch {
@@ -464,6 +486,7 @@ struct Launch {
     default_workspace: bool,
     options: RunOptions,
     input: Vec<Value>,
+    bounds: Bounds,
 }
 
 fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
@@ -475,6 +498,7 @@ fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
         default_workspace,
         options,
         input,
+        bounds,
     } = turn;
     let run_id = db::id();
     let token = CancellationToken::new();
@@ -494,6 +518,7 @@ fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
         default_workspace,
         options,
         input,
+        bounds,
     }
 }
 
@@ -508,6 +533,7 @@ fn launch(started: Started) {
         default_workspace,
         options,
         input,
+        bounds,
     } = started;
     e.emit(
         "run_started",
@@ -515,9 +541,17 @@ fn launch(started: Started) {
     );
     tauri::async_runtime::spawn(async move {
         let state = e.app.state::<Backend>();
-        let result =
-            crate::agent::runner::run(&state, &e, &root, default_workspace, &options, input, &stop)
-                .await;
+        let result = crate::agent::runner::run(
+            &state,
+            &e,
+            &root,
+            default_workspace,
+            &options,
+            input,
+            bounds,
+            &stop,
+        )
+        .await;
         // The agent browser lives for one turn only: close it and remove its
         // temporary profile and downloads before the turn is reported finished.
         state.browsers.close(&e.session).await;
@@ -572,13 +606,13 @@ async fn promote_next(
         .model
         .filter(|m| catalog::valid_id(m))
         .ok_or_else(|| err("Модель сообщения недоступна"))?;
-    let (root, default_workspace, options, mut input) = prepare(state, session_id, &model).await?;
+    let (root, default_workspace, options, mut input, mut bounds) =
+        prepare(state, session_id, &model).await?;
     if !state.db.mark_sent(session_id, &item.id)? {
         return Ok(None);
     }
-    input.push(types::user_input(&item.parts, |id| {
-        state.attachments.read_data_url(id).ok()
-    }));
+    let seq = state.db.message_seq(&item.id)?;
+    push_user(state, &mut input, &mut bounds, &item.parts, seq);
     Ok(Some(register(
         app,
         runs,
@@ -590,6 +624,7 @@ async fn promote_next(
             default_workspace,
             options,
             input,
+            bounds,
         },
     )))
 }
@@ -647,7 +682,7 @@ pub async fn send_message(
         }
         return Ok(json!({"messageId": message_id, "status": "queued"}));
     }
-    let (root, default_workspace, options, mut input) =
+    let (root, default_workspace, options, mut input, mut bounds) =
         match prepare(&state, &session_id, &model).await {
             Ok(prepared) => prepared,
             Err(e) => {
@@ -655,6 +690,7 @@ pub async fn send_message(
                 return Err(e);
             }
         };
+    let start = input.len();
     input.push(types::user_input(&parts, |id| {
         state.attachments.read_data_url(id).ok()
     }));
@@ -666,6 +702,12 @@ pub async fn send_message(
         state.restore_pending(&session_id, files).await;
         return Err(e);
     }
+    let seq = state.db.message_seq(&message_id)?;
+    bounds.push(crate::agent::compact::Boundary {
+        start,
+        seq,
+        user: true,
+    });
     let started = register(
         &app,
         &mut runs,
@@ -677,6 +719,7 @@ pub async fn send_message(
             default_workspace,
             options,
             input,
+            bounds,
         },
     );
     let run_id = started.run_id.clone();
@@ -704,14 +747,13 @@ pub async fn queue_send(
         .model
         .filter(|m| catalog::valid_id(m))
         .ok_or_else(|| err("Модель сообщения недоступна"))?;
-    let (root, default_workspace, options, mut input) =
+    let (root, default_workspace, options, mut input, mut bounds) =
         prepare(&state, &session_id, &model).await?;
     if !state.db.mark_sent(&session_id, &message_id)? {
         return Err(err("Сообщение уже отправлено или удалено"));
     }
-    input.push(types::user_input(&item.parts, |id| {
-        state.attachments.read_data_url(id).ok()
-    }));
+    let seq = state.db.message_seq(&message_id)?;
+    push_user(&state, &mut input, &mut bounds, &item.parts, seq);
     let started = register(
         &app,
         &mut runs,
@@ -723,6 +765,7 @@ pub async fn queue_send(
             default_workspace,
             options,
             input,
+            bounds,
         },
     );
     let run_id = started.run_id.clone();

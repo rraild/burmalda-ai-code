@@ -20,6 +20,14 @@ export interface Model {
   name: string
   levels: string[]
   supportsImages?: boolean
+  contextWindow?: number
+}
+export interface ContextState {
+  tokens: number
+  limit: number
+  compacting?: boolean
+  compacted?: boolean
+  error?: string
 }
 export type Access = 'ask' | 'auto' | 'full'
 export interface Session {
@@ -123,6 +131,7 @@ export interface AgentEvent extends Partial<Tool> {
   questions?: QuestionSpec[]
   todos?: Todo[]
   taskId?: string
+  context?: ContextState
   type:
     | 'run_started'
     | 'text_delta'
@@ -136,6 +145,7 @@ export interface AgentEvent extends Partial<Tool> {
     | 'approval'
     | 'question'
     | 'todo_update'
+    | 'context'
   sessionId: string
   runId: string
   messageId?: string

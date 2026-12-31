@@ -48,6 +48,65 @@
 .access-trigger .warm {
   color: var(--bad);
 }
+/* Context meter: a non-interactive glass pill in the composer actions. */
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--soft);
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--raised) 72%, transparent);
+  box-shadow:
+    var(--specular),
+    inset 0 0 0 1px var(--line);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+.context-meter .context-ring {
+  flex: none;
+  transform: rotate(-90deg);
+}
+.context-meter .context-track {
+  fill: none;
+  stroke: var(--stroke);
+  stroke-width: 2.5;
+}
+.context-meter .context-arc {
+  fill: none;
+  stroke: var(--good);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.3s var(--ease);
+}
+.context-meter.warn .context-arc,
+.context-meter.high .context-arc {
+  stroke: var(--bad);
+}
+.context-meter.warn .context-percent,
+.context-meter.high .context-percent {
+  color: var(--bad);
+}
+.context-meter.high {
+  box-shadow:
+    var(--specular),
+    inset 0 0 0 1px color-mix(in srgb, var(--bad) 55%, var(--line));
+}
+.context-meter .context-spin {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+.context-meter .context-short {
+  display: none;
+}
 .access-menu {
   width: min(360px, calc(100vw - 24px));
 }
@@ -280,6 +339,28 @@
   .model-trigger {
     padding-inline: 10px;
     gap: 4px;
+  }
+  .context-meter .context-long {
+    display: none;
+  }
+  .context-meter .context-short {
+    display: inline;
+  }
+}
+@container (max-width: 480px) {
+  .context-meter.compacting {
+    padding-inline: 10px;
+  }
+  .context-meter.compacting .context-compacting {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .context-meter .context-arc {
+    transition: none;
+  }
+  .context-meter .context-spin {
+    animation: none;
   }
 }
 @media (forced-colors: active) {

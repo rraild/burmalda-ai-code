@@ -1,3 +1,4 @@
+pub mod compact;
 pub mod context;
 mod prompt;
 pub mod question;
