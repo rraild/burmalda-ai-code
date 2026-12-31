@@ -141,6 +141,12 @@ pub async fn run(
     );
     developer.push_str(&super::context::Context::load(root).prompt_section());
     let input = vec![types::message("user", &spec.prompt)];
+    // Child agents compact in memory only: boundaries carry no stored seq.
+    let bounds = vec![super::compact::Boundary {
+        start: 0,
+        seq: None,
+        user: true,
+    }];
     // Boxed to break the async recursion between the shared loop and `task`.
     let result = Box::pin(runner::run_loop(
         state,
@@ -154,6 +160,7 @@ pub async fn run(
         schemas(spec.kind),
         MAX_STEPS,
         true,
+        bounds,
     ))
     .await;
     match result {

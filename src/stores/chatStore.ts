@@ -1,7 +1,15 @@
 import { create } from 'zustand'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
-import type { AgentEvent, Attachment, Message, Part, QuestionAnswer, Todo } from '../lib/types'
+import type {
+  AgentEvent,
+  Attachment,
+  ContextState,
+  Message,
+  Part,
+  QuestionAnswer,
+  Todo,
+} from '../lib/types'
 
 type Chat = {
   messages: Message[]
@@ -11,6 +19,7 @@ type Chat = {
   run?: string
   draft: string
   tokens?: number
+  context?: ContextState
   pending?: boolean
   approval?: AgentEvent
   question?: AgentEvent
@@ -242,6 +251,10 @@ export const useChat = create<Chats>((set, get) => ({
       if (!e.taskId) update({ tokens: e.usage?.total_tokens })
       return
     }
+    if (e.type === 'context') {
+      if (e.context) update({ context: e.context })
+      return
+    }
     if (e.type === 'account_switch')
       return get().notify(`${e.reason} на ${e.fromEmail} — переключение на ${e.toEmail}`)
     const messages = chat.messages.slice(),
@@ -327,7 +340,16 @@ export const useChat = create<Chats>((set, get) => ({
           get().notify(e.error)
         }
         if (e.status === 'cancelled') parts.push({ type: 'error', text: 'Генерация остановлена' })
-        update({ run: undefined, pending: false, approval: undefined, question: undefined })
+        // A stop during summarization leaves the compacting flag set otherwise.
+        update({
+          run: undefined,
+          pending: false,
+          approval: undefined,
+          question: undefined,
+          ...(chat.context?.compacting
+            ? { context: { ...chat.context, compacting: false } }
+            : {}),
+        })
         break
       default:
         return

@@ -112,6 +112,15 @@ impl Db {
         {
             c.execute_batch("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent' CHECK(status IN ('queued','sent'))")?;
         }
+        if !c
+            .prepare("SELECT * FROM session_context")?
+            .column_names()
+            .contains(&"limit_tokens")
+        {
+            c.execute_batch(
+                "ALTER TABLE session_context ADD COLUMN limit_tokens INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

@@ -74,6 +74,23 @@ pub fn request(
         "reasoning":{"effort":effort,"summary":"auto"},"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":session})
 }
 
+// Summarization request for context compaction. It carries no tools and no
+// encrypted reasoning replay: only the transcript and the summary instructions.
+pub fn summary_request(session: &str, model: &str, effort: &str, input: &[Value]) -> Value {
+    json!({"model":model,"stream":true,"input":input,"reasoning":{"effort":effort,"summary":"auto"},
+        "store":false,"prompt_cache_key":session})
+}
+
+// Synthetic developer item replacing compacted chat history in model input.
+pub fn summary_message(summary: &str) -> Value {
+    message(
+        "developer",
+        &format!(
+            "Сводка предыдущей части этого чата, составленная автоматически при сжатии контекста. Опирайся на неё и на последующие сообщения; при расхождениях верь более новым сообщениям.\n\n{summary}"
+        ),
+    )
+}
+
 #[derive(Default)]
 pub struct Step {
     pub text: String,

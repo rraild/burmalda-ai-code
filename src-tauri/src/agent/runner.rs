@@ -1,4 +1,4 @@
-use super::prompt;
+use super::{compact, prompt};
 use crate::{
     Backend,
     error::{Error, Result, err},
@@ -57,6 +57,7 @@ pub fn is_browser(name: &str) -> bool {
     name.starts_with("browser_")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     state: &Backend,
     e: &Events,
@@ -64,6 +65,7 @@ pub async fn run(
     default_workspace: bool,
     options: &Options,
     input: Vec<Value>,
+    bounds: Vec<compact::Boundary>,
     stop: &CancellationToken,
 ) -> Result<()> {
     let model = &options.model.id;
@@ -88,9 +90,139 @@ pub async fn run(
         schemas,
         50,
         false,
+        bounds,
     )
     .await
     .map(|_| ())
+}
+
+fn usage_tokens(usage: &Value) -> Option<usize> {
+    if let Some(total) = usage["total_tokens"].as_u64().filter(|n| *n > 0) {
+        return Some(total as usize);
+    }
+    let input = usage["input_tokens"].as_u64()?;
+    let output = usage["output_tokens"].as_u64().unwrap_or(0);
+    let total = input + output;
+    (total > 0).then_some(total as usize)
+}
+
+fn context_event(
+    e: &Events,
+    tokens: usize,
+    limit: usize,
+    compacting: bool,
+    compacted: bool,
+    error: Option<&str>,
+) {
+    let mut context = json!({
+        "tokens": tokens,
+        "limit": limit,
+        "compacting": compacting,
+        "compacted": compacted
+    });
+    if let Some(error) = error {
+        context["error"] = json!(error);
+    }
+    e.emit("context", json!({"context": context}));
+}
+
+async fn summarize_once(
+    state: &Backend,
+    events: &Events,
+    options: &Options,
+    stop: &CancellationToken,
+    text: String,
+) -> Result<String> {
+    let input = vec![
+        types::message("developer", compact::SUMMARY_PROMPT),
+        types::message("user", &text),
+    ];
+    let effort = options.model.effort("low");
+    let body = types::summary_request(&events.session, &options.model.id, effort, &input);
+    let mut step = Step::default();
+    let mut turn = crate::llm::codex::TurnState::default();
+    let outcome = tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(Error::Cancelled),
+        result = state.respond(events, &body, &mut step, &mut turn) => result,
+    };
+    outcome?;
+    let text = step.text.trim();
+    if text.is_empty() {
+        return Err(err("Модель вернула пустую сводку"));
+    }
+    Ok(text.to_owned())
+}
+
+// Summarizes the old prefix of the model input and persists the split for
+// later turns. Returns the new estimated token count when compaction happened.
+#[allow(clippy::too_many_arguments)]
+async fn compact_now(
+    state: &Backend,
+    e: &Events,
+    options: &Options,
+    stop: &CancellationToken,
+    input: &mut Vec<Value>,
+    bounds: &mut Vec<compact::Boundary>,
+    limit: usize,
+    child: bool,
+    compacted: &mut bool,
+) -> Result<Option<usize>> {
+    let Some(k) = compact::choose_split(input, bounds, limit) else {
+        return Ok(None);
+    };
+    let split = bounds[k].start;
+    let entries = compact::transcript_entries(&input[1..split]);
+    let chunks = compact::chunk_entries(&entries);
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+    if !child {
+        context_event(
+            e,
+            compact::estimate_tokens(input),
+            limit,
+            true,
+            *compacted,
+            None,
+        );
+    }
+    let silent = e.silent();
+    let summary = compact::summarize(chunks, |text| {
+        summarize_once(state, &silent, options, stop, text)
+    })
+    .await;
+    let summary = match summary {
+        Ok(summary) => summary,
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(error) => {
+            if !child {
+                context_event(
+                    e,
+                    compact::estimate_tokens(input),
+                    limit,
+                    false,
+                    *compacted,
+                    Some(&error.to_string()),
+                );
+            }
+            return Ok(None);
+        }
+    };
+    let upto = compact::apply(input, bounds, k, &summary);
+    *compacted = true;
+    let tokens = compact::estimate_tokens(input);
+    if !child {
+        if let Some(seq) = upto {
+            let _ = state
+                .db
+                .save_compaction(&e.session, &summary, seq, tokens, limit);
+        } else {
+            let _ = state.db.save_context_tokens(&e.session, tokens, limit);
+        }
+        context_event(e, tokens, limit, false, *compacted, None);
+    }
+    Ok(Some(tokens))
 }
 
 // Shared loop for the chat agent and child `task` agents. Child runs use their
@@ -108,12 +240,54 @@ pub(crate) async fn run_loop(
     schemas: Vec<Value>,
     max_steps: usize,
     child: bool,
+    mut bounds: Vec<compact::Boundary>,
 ) -> Result<String> {
     let model = &options.model.id;
     input.insert(0, types::message("developer", &developer));
+    for bound in &mut bounds {
+        bound.start += 1;
+    }
+    let limit = options.model.context_window.max(1);
+    let mut compacted = !child && state.db.compacted(&e.session);
+    let mut context_tokens = compact::estimate_tokens(&input);
+    if !child {
+        if let Ok(Some(previous)) = state.db.context_tokens(&e.session) {
+            let last_user = bounds
+                .iter()
+                .rposition(|b| b.user)
+                .map(|i| bounds[i].start)
+                .unwrap_or(input.len());
+            let added = if last_user < input.len() {
+                compact::estimate_tokens(&input[last_user..])
+            } else {
+                0
+            };
+            context_tokens = context_tokens.max(previous.saturating_add(added));
+        }
+        context_event(e, context_tokens, limit, false, compacted, None);
+    }
     let show_browser = state.db.settings().is_ok_and(|s| s.show_browser);
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..max_steps {
+        if compact::should_compact(context_tokens, limit) {
+            match compact_now(
+                state,
+                e,
+                options,
+                stop,
+                &mut input,
+                &mut bounds,
+                limit,
+                child,
+                &mut compacted,
+            )
+            .await
+            {
+                Ok(Some(tokens)) => context_tokens = tokens,
+                Ok(None) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let mut step = Step::default();
         let body = types::request(&e.session, model, options.effort, &input, &schemas);
         let outcome = tokio::select! {
@@ -138,7 +312,16 @@ pub(crate) async fn run_loop(
         }
         parts.push(json!({"type":"raw_output","items":step.output}));
         if !step.usage.is_null() {
-            e.emit("usage", json!({"usage":step.usage}))
+            if let Some(tokens) = usage_tokens(&step.usage) {
+                context_tokens = tokens;
+            }
+            e.emit("usage", json!({"usage":step.usage}));
+            if !child {
+                let _ = state
+                    .db
+                    .save_context_tokens(&e.session, context_tokens, limit);
+                context_event(e, context_tokens, limit, false, compacted, None);
+            }
         }
         let mut calls = Vec::new();
         for call in step.output.iter().filter(|i| i["type"] == "function_call") {
@@ -233,7 +416,18 @@ pub(crate) async fn run_loop(
             }
             parts[index] = end;
         }
+        let replay_start = input.len();
         replay(&mut input, &parts);
+        if input.len() > replay_start {
+            let seq = key
+                .as_deref()
+                .and_then(|key| state.db.message_seq(key).ok().flatten());
+            bounds.push(compact::Boundary {
+                start: replay_start,
+                seq,
+                user: false,
+            });
+        }
         outcome?;
         if stop.is_cancelled() {
             return Err(Error::Cancelled);

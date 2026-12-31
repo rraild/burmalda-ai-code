@@ -24,6 +24,7 @@ import { blank, cancel, useChat } from '../stores/chatStore'
 import { ModelMenu } from './ModelPicker'
 import { QueuePanel } from './QueuePanel'
 import { PlanPanel } from './PlanPanel'
+import { ContextMeter } from './ContextMeter'
 import { AttachmentThumb } from './AttachmentThumb'
 import { useSessions } from '../stores/sessionStore'
 import type { Attachment, ImportResult, Model } from '../lib/types'
@@ -261,6 +262,7 @@ export function Composer({
                 .catch(notify)
             }}
           />
+          <ContextMeter key={'context:' + id} id={id} model={model} models={models} />
           <button
             type="button"
             className="icon attach ml-auto"

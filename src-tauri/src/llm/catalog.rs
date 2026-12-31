@@ -14,6 +14,10 @@ const LEVELS: &[&str] = &[
     "persistent",
 ];
 
+// Context size assumed when the catalog does not advertise one. It is
+// deliberately conservative so auto-compaction happens before a hard limit.
+pub const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -22,6 +26,22 @@ pub struct Model {
     pub levels: Vec<&'static str>,
     // Text-only models get a text snapshot instead of a PNG from browser_screenshot.
     pub supports_images: bool,
+    // Input token limit used for auto-compaction and the context meter.
+    pub context_window: usize,
+}
+
+fn context_window(item: &Value) -> Option<usize> {
+    [
+        "context_window",
+        "contextWindow",
+        "max_context_window",
+        "maxContextWindow",
+        "context_length",
+    ]
+    .iter()
+    .find_map(|key| item.get(*key)?.as_u64())
+    .map(|n| n as usize)
+    .filter(|n| (8_000..=10_000_000).contains(n))
 }
 
 pub async fn fetch(state: &crate::Backend) -> Option<Vec<Model>> {
@@ -85,6 +105,7 @@ impl Model {
             name: name(id),
             levels: LEVELS[2..end].to_vec(),
             supports_images: true,
+            context_window: DEFAULT_CONTEXT_WINDOW,
         }
     }
 
@@ -144,6 +165,9 @@ pub fn parse(body: &Value) -> Vec<Model> {
         if text_only {
             model.supports_images = false;
         }
+        if let Some(window) = context_window(item) {
+            model.context_window = window;
+        }
         models.push(model);
     }
     models
@@ -160,17 +184,22 @@ mod tests {
             {"slug":"gpt-6.3-astra","visibility":"list","supported_reasoning_levels":[{"effort":"high"},{"effort":"low"}]},
             {"slug":"bad\nname","visibility":"list"},
             {"slug":"gpt-text","visibility":"list","input_modalities":["text"],"supported_reasoning_levels":[{"effort":"medium"}]},
-            {"slug":"gpt-vision","visibility":"list","input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"medium"}]}
+            {"slug":"gpt-vision","visibility":"list","input_modalities":["text","image"],"supported_reasoning_levels":[{"effort":"medium"}],"context_window":272000},
+            {"slug":"gpt-tiny","visibility":"list","supported_reasoning_levels":[{"effort":"medium"}],"context_window":100},
         ]}));
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 4);
         assert_eq!(models[0].name, "GPT-6.3 Astra");
         assert!(models[0].supports_images);
+        assert_eq!(models[0].context_window, DEFAULT_CONTEXT_WINDOW);
         assert_eq!(models[0].effort("infinity"), "high");
         assert_eq!(models[0].effort("xhigh"), "high");
         assert_eq!(models[1].id, "gpt-text");
         assert!(!models[1].supports_images);
         assert_eq!(models[2].id, "gpt-vision");
         assert!(models[2].supports_images);
+        assert_eq!(models[2].context_window, 272_000);
+        // Out-of-range windows are ignored and the safe default stays.
+        assert_eq!(models[3].context_window, DEFAULT_CONTEXT_WINDOW);
         assert_eq!(fallback().len(), 12);
         assert_eq!(fallback()[0].effort("infinity"), "persistent");
         assert_eq!(Model::fallback("gpt-5.5").effort("infinity"), "xhigh");

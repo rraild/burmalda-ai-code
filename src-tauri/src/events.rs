@@ -18,6 +18,16 @@ impl Events {
             task: Some(task),
         }
     }
+    // Auxiliary model calls (context summarization) stream under a separate
+    // run id so their deltas never reach the chat message being generated.
+    pub fn silent(&self) -> Events {
+        Events {
+            app: self.app.clone(),
+            session: self.session.clone(),
+            run: format!("{}:aux", self.run),
+            task: None,
+        }
+    }
     pub fn emit(&self, kind: &str, mut body: Value) {
         body["type"] = json!(kind);
         body["sessionId"] = json!(self.session);
