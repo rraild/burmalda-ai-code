@@ -6,15 +6,12 @@
 .composer {
   box-shadow: 0 4px 16px #0001;
 }
-.composer :is(.model, .access),
-.effort,
 .new {
   background: color-mix(in srgb, var(--raised) 72%, transparent);
   box-shadow:
     var(--specular),
     inset 0 0 0 1px var(--line);
 }
-.composer :is(.model, .access):is(:hover:not(:disabled), [aria-expanded='true']),
 .new:hover:not(:disabled) {
   background: color-mix(in srgb, var(--raised) 92%, var(--accent));
 }
@@ -62,15 +59,12 @@ dialog,
 @media (prefers-reduced-motion: no-preference) {
   button,
   .composer,
-  .effort label,
+  .effort-pill,
   input[role='switch'] {
     transition:
       background-color 140ms var(--ease),
       color 140ms var(--ease),
       border-color 140ms var(--ease);
-  }
-  .lens {
-    transition: transform 240ms var(--ease);
   }
   .lucide-chevron-down,
   .tool .lucide-chevron-right,

@@ -1,7 +1,13 @@
 import { FolderOpen, ChevronDown, FolderPlus, Check, FolderMinus } from 'lucide-react'
 import { useSessions } from '../stores/sessionStore'
 import { useChat } from '../stores/chatStore'
-import { Popover } from './Popover'
+import {
+  GlassDropdownMenu,
+  GlassDropdownMenuContent,
+  GlassDropdownMenuItem,
+  GlassDropdownMenuSeparator,
+  GlassDropdownMenuTrigger,
+} from './liquid-glass/glass-dropdown-menu'
 
 export function WorkspacePicker() {
   const { id, workspace, workspaces, pick, project } = useSessions()
@@ -16,62 +22,47 @@ export function WorkspacePicker() {
       </button>
     )
   return (
-    <Popover
-      menu
-      className="picker"
-      label={'Папка проекта: ' + name}
-      title={workspace?.path ?? name}
-      disabled={busy}
-      trigger={
-        <>
-          <FolderOpen />
-          <span className="truncate">{name}</span>
-          <ChevronDown />
-        </>
-      }
-    >
-      {(close) => (
-        <>
-          {workspaces.map((w) => (
-            <button
-              role="menuitemradio"
-              aria-checked={w.id === workspace?.id}
-              key={w.id}
-              title={w.path}
-              onClick={() => {
-                close()
-                if (w.id !== workspace?.id) void project(w)
-              }}
-            >
-              <FolderOpen />
-              <span className="truncate">{w.name}</span>
-              {w.id === workspace?.id && <Check className="ml-auto" />}
-            </button>
-          ))}
-          {workspace && (
-            <button
-              role="menuitem"
-              onClick={() => {
-                close()
-                void project()
-              }}
-            >
-              <FolderMinus />
-              Без папки
-            </button>
-          )}
-          <button
-            role="menuitem"
-            onClick={() => {
-              close()
-              void pick()
+    <GlassDropdownMenu>
+      <GlassDropdownMenuTrigger
+        className="workspace-trigger"
+        aria-label={'Папка проекта: ' + name}
+        title={workspace?.path ?? name}
+        disabled={busy}
+      >
+        <FolderOpen />
+        <span className="workspace-label">{name}</span>
+        <ChevronDown />
+      </GlassDropdownMenuTrigger>
+      <GlassDropdownMenuContent align="start" className="workspace-menu">
+        {workspaces.map((w) => (
+          <GlassDropdownMenuItem
+            key={w.id}
+            title={w.path}
+            onSelect={() => {
+              if (w.id !== workspace?.id) void project(w)
             }}
           >
-            <FolderPlus />
-            Открыть папку…<kbd>Ctrl O</kbd>
-          </button>
-        </>
-      )}
-    </Popover>
+            <FolderOpen />
+            <span className="truncate">{w.name}</span>
+            {w.id === workspace?.id && <Check className="ml-auto" />}
+          </GlassDropdownMenuItem>
+        ))}
+        {workspace && (
+          <>
+            <GlassDropdownMenuSeparator />
+            <GlassDropdownMenuItem onSelect={() => void project()}>
+              <FolderMinus />
+              Без папки
+            </GlassDropdownMenuItem>
+          </>
+        )}
+        <GlassDropdownMenuSeparator />
+        <GlassDropdownMenuItem onSelect={() => void pick()}>
+          <FolderPlus />
+          Открыть папку…
+          <kbd className="ml-auto">Ctrl O</kbd>
+        </GlassDropdownMenuItem>
+      </GlassDropdownMenuContent>
+    </GlassDropdownMenu>
   )
 }

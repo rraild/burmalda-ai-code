@@ -3,7 +3,12 @@ import { Shield, ShieldCheck, ShieldAlert, Check, ChevronDown } from 'lucide-rea
 import type { Access, AgentEvent } from '../lib/types'
 import { call } from '../lib/ipc'
 import { useChat, notify } from '../stores/chatStore'
-import { Popover } from './Popover'
+import {
+  GlassDropdownMenu,
+  GlassDropdownMenuContent,
+  GlassDropdownMenuItem,
+  GlassDropdownMenuTrigger,
+} from './liquid-glass/glass-dropdown-menu'
 
 const choices = {
   ask: {
@@ -40,43 +45,40 @@ export function AccessPicker({
   const [warning, warn] = useState(false)
   return (
     <>
-      <Popover
-        className="access"
-        label={'Доступ: ' + name}
-        disabled={disabled}
-        trigger={
-          <>
-            <Icon className={value === 'full' ? 'warm' : ''} />
-            <span>{defaults ? name : brief}</span>
-            <ChevronDown />
-          </>
-        }
-      >
-        {(close) =>
-          (Object.keys(choices) as Access[]).map((key) => {
+      <GlassDropdownMenu>
+        <GlassDropdownMenuTrigger
+          className="access-trigger"
+          aria-label={'Доступ: ' + name}
+          title={name}
+          disabled={disabled}
+        >
+          <Icon className={value === 'full' ? 'warm' : ''} />
+          <span className="access-label">{defaults ? name : brief}</span>
+          <ChevronDown />
+        </GlassDropdownMenuTrigger>
+        <GlassDropdownMenuContent align="start" className="access-menu">
+          {(Object.keys(choices) as Access[]).map((key) => {
             const { name, icon: Icon, info } = choices[key]
             return (
-              <button
+              <GlassDropdownMenuItem
                 key={key}
-                role="option"
-                aria-selected={key === value}
-                onClick={() => {
-                  close()
+                className="access-item"
+                onSelect={() => {
                   if (key === 'full' && value !== 'full') warn(true)
                   else select(key)
                 }}
               >
                 <Icon className={key === 'full' ? 'warm' : ''} />
-                <span>
-                  {name}
+                <span className="access-copy">
+                  <span>{name}</span>
                   <small>{info}</small>
                 </span>
-                {key === value && <Check />}
-              </button>
+                {key === value && <Check className="ml-auto" />}
+              </GlassDropdownMenuItem>
             )
-          })
-        }
-      </Popover>
+          })}
+        </GlassDropdownMenuContent>
+      </GlassDropdownMenu>
       {warning && (
         <PermissionDialog title="Включить полный доступ?" cancel={() => warn(false)}>
           <p className="warm">

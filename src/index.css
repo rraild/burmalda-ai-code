@@ -1,11 +1,8 @@
 @import 'tailwindcss';
 
 :root {
-  font:
-    500 14px/1.5 'Manrope Variable',
-    'Segoe UI',
-    sans-serif;
-  font-variant-numeric: tabular-nums;
+  font-family: 'Manrope Variable', 'Segoe UI', sans-serif;
+  font-size: 16px;
   color-scheme: dark;
   --bg: #111214;
   --side: #1a1c20;
@@ -56,44 +53,62 @@
 body {
   margin: 0;
   overflow: hidden;
+  font: 500 14px/1.5 'Manrope Variable', 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
 }
-button,
-input,
-textarea,
-select {
-  font: inherit;
-  color: inherit;
-}
-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  color: var(--soft);
-  cursor: pointer;
-  font-size: 13px;
-  white-space: nowrap;
-}
-button:hover:not(:disabled),
-.selected {
-  background: var(--raised);
-  color: var(--text);
-}
-button:disabled {
-  cursor: default;
-  opacity: 0.52;
-}
-:is(button, select, summary, input, a):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-svg.lucide {
-  width: 18px;
-  height: 18px;
-  stroke-width: 1.5;
-  flex-shrink: 0;
+@layer base {
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    color: var(--soft);
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled),
+  .selected {
+    background: var(--raised);
+    color: var(--text);
+  }
+  button:disabled {
+    cursor: default;
+    opacity: 0.52;
+  }
+  :is(button, select, summary, input, a):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  svg.lucide {
+    width: 18px;
+    height: 18px;
+    stroke-width: 1.5;
+    flex-shrink: 0;
+  }
+  kbd {
+    font: 12px/18px var(--mono);
+    margin-left: auto;
+    white-space: nowrap;
+    padding: 0 4px;
+    border: 1px solid var(--stroke);
+    border-radius: 4px;
+    color: var(--muted);
+    background: var(--line);
+  }
+  summary {
+    cursor: pointer;
+    user-select: none;
+  }
 }
 .icon {
   width: 32px;
@@ -101,16 +116,6 @@ svg.lucide {
   padding: 0;
   color: var(--muted);
   flex-shrink: 0;
-}
-kbd {
-  font: 12px/18px var(--mono);
-  margin-left: auto;
-  white-space: nowrap;
-  padding: 0 4px;
-  border: 1px solid var(--stroke);
-  border-radius: 4px;
-  color: var(--muted);
-  background: var(--line);
 }
 .shell {
   height: 100dvh;
@@ -352,10 +357,6 @@ article {
   white-space: pre-wrap;
   margin: 12px 0;
 }
-summary {
-  cursor: pointer;
-  user-select: none;
-}
 .tool {
   background: var(--side);
   border: 1px solid var(--line);
@@ -425,7 +426,7 @@ summary {
 .composer:focus-within {
   border-color: color-mix(in srgb, var(--accent) 60%, var(--side));
 }
-textarea {
+.composer textarea {
   width: 100%;
   outline: none;
   resize: none;
@@ -435,7 +436,7 @@ textarea {
   display: block;
   font-size: 15px;
 }
-textarea::placeholder {
+.composer textarea::placeholder {
   color: var(--muted);
 }
 .composer-actions {
@@ -673,9 +674,7 @@ dialog.approval {
 .update-settings button {
   color: var(--accent);
 }
-.settings select,
-.settings .model,
-.settings .access {
+.settings select {
   font-size: 13px;
   height: 40px;
   padding: 8px 12px;
