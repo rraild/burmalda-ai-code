@@ -70,17 +70,19 @@ export function EmptyState() {
     const limited = accounts.some((a) => a.enabled && a.status === 'limited')
     return (
       <div className="empty">
-        <img width="50" src="/brand.svg" alt="" />
+        <div className="welcome-mark" aria-hidden="true">
+          <img width="58" src="/brand.svg" alt="" />
+        </div>
         <h1>
           {!accounts.length
-            ? 'Войдите в ChatGPT-аккаунт'
+            ? 'Войдите в ChatGPT'
             : limited
               ? 'Достигнут лимит ChatGPT'
               : 'Нет доступных аккаунтов'}
         </h1>
         <p>
           {!accounts.length
-            ? 'Вход откроется в браузере. После авторизации вернитесь в чат.'
+            ? 'Используйте аккаунт с доступом к Codex. Страница входа откроется в браузере.'
             : limited
               ? 'Проверьте время сброса или добавьте аккаунт.'
               : 'Включите аккаунт или повторите вход в настройках.'}

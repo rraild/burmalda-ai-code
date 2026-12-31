@@ -87,6 +87,20 @@ export default function App() {
   }, [])
   return (
     <div className="shell">
+      <svg className="optics" width="0" height="0" aria-hidden="true">
+        <defs>
+          <filter id="glass-rim" colorInterpolationFilters="sRGB">
+            <feTurbulence baseFrequency=".013 .055" numOctaves="1" seed="7" result="map" />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="map"
+              scale="4"
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </defs>
+      </svg>
       {open && (
         <>
           <Sidebar hide={() => toggle(false)} />
