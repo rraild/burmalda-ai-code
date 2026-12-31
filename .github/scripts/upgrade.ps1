@@ -1,5 +1,6 @@
 # This test installs a published application. Run only on disposable hosted runners.
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a hosted runner' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
@@ -18,7 +19,7 @@ function Find-Control($name, $button = $false) {
             $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
             $elements = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
             $found = $elements | Where-Object {
-                $_.Current.Name -like $name -and (!$button -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button')
+                $_.Current.Name -like $name -and (!$button -or ($_.Current.IsEnabled -and $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button'))
             } | Select-Object -First 1
             if ($found) { return $found }
         }
@@ -53,7 +54,8 @@ do {
 if (!$app -or (Get-Item $exe).VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) { throw 'Restart or version check failed' }
 $null = Find-Control 'Войдите в ChatGPT'
 Click-Button 'Настройки*'
-$null = Find-Control "Burmalda AI Code $env:EXPECTED_VERSION"
+# Chromium can expose the product name and dynamic version as separate text nodes.
+$null = Find-Control "*$env:EXPECTED_VERSION"
 Click-Button 'Проверить обновления'
 $null = Find-Control "Установлена последняя версия: $env:EXPECTED_VERSION"
 Write-Host "Verified automatic restart and manual check on $env:EXPECTED_VERSION"
