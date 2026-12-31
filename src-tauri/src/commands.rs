@@ -99,6 +99,42 @@ pub fn accounts_set_enabled(
     Ok(())
 }
 #[tauri::command]
+pub async fn limits_refresh(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    id: Option<String>,
+) -> Result<()> {
+    let accounts = state.db.accounts()?;
+    let targets: Vec<Account> = match id {
+        Some(id) => accounts.into_iter().filter(|a| a.id == id).collect(),
+        None => accounts
+            .into_iter()
+            .filter(|a| a.enabled && a.status == "ok")
+            .collect(),
+    };
+    if targets.is_empty() {
+        return Err(err("Нет доступных аккаунтов для получения лимитов"));
+    }
+    let mut updated = 0;
+    let mut last_error = String::new();
+    for account in targets {
+        match state.refresh_limits(&account.id).await {
+            Ok(_) => updated += 1,
+            Err(e) => last_error = e.to_string(),
+        }
+    }
+    if updated == 0 {
+        return Err(err(if last_error.is_empty() {
+            "Не удалось получить лимиты аккаунтов".into()
+        } else {
+            last_error
+        }));
+    }
+    let _ = app.emit("limits-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn cancel_oauth(state: State<'_, Backend>) -> Result<()> {
     if let Some(c) = state.login.lock().await.as_ref() {
         c.cancel.cancel()

@@ -16,6 +16,7 @@ import { useSessions } from '../stores/sessionStore'
 import { useSettings } from '../stores/settingsStore'
 import { useChat } from '../stores/chatStore'
 import type { Session } from '../lib/types'
+import { LimitsControl } from './LimitRing'
 
 function Row({ row }: { row: Session }) {
   const { id, activate, remove, rename, workspaces } = useSessions(),
@@ -157,6 +158,7 @@ export function Sidebar() {
         )}
       </div>
       <footer>
+        <LimitsControl />
         <button className="row" onClick={() => open('general')}>
           <Settings2 />
           Настройки<kbd>Ctrl ,</kbd>

@@ -17,10 +17,15 @@ export function call<T = void>(name: string, args?: Record<string, unknown>): Pr
     return pendingModel.then(() => invoke<T>(name, args))
   return invoke<T>(name, args)
 }
-export async function subscribe(event: (e: AgentEvent) => void, accounts: () => void) {
+export async function subscribe(
+  event: (e: AgentEvent) => void,
+  accounts: () => void,
+  limits: () => void,
+) {
   const off = await Promise.all([
     listen<AgentEvent>('agent-event', (e) => event(e.payload)),
     listen('accounts-changed', accounts),
+    listen('limits-changed', limits),
   ])
   return () => off.forEach((f) => f())
 }

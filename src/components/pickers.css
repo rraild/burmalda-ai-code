@@ -363,8 +363,218 @@
     animation: none;
   }
 }
+/* Account usage: one ring split into the five-hour and weekly halves. */
+.limits-trigger {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  gap: 0;
+  flex: none;
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--stroke);
+}
+.limits-trigger .limit-ring {
+  width: 26px;
+  height: 26px;
+  display: block;
+  overflow: visible;
+}
+.limit-ring {
+  display: block;
+}
+.limit-track,
+.limit-arc {
+  fill: none;
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+.limit-track {
+  stroke: var(--stroke);
+}
+.limit-arc {
+  stroke: var(--accent);
+  transition:
+    stroke-dasharray 320ms var(--ease),
+    stroke 200ms var(--ease);
+}
+.limit-arc.low {
+  stroke: var(--bad);
+}
+.limit-arc.empty,
+.limit-arc.none {
+  opacity: 0;
+}
+.limits-menu {
+  width: 324px;
+  max-width: calc(100vw - 16px);
+  border-radius: 22px;
+  background: transparent;
+  overflow: visible;
+  box-shadow: var(--elevation);
+  outline: none;
+}
+.limits-panel {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  background: var(--surface);
+  border-color: var(--stroke);
+  color: var(--text);
+}
+.limits-panel h2 {
+  text-align: left;
+  font-size: 16px;
+  font-weight: 650;
+}
+.limits-account {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--soft);
+}
+.limits-account > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.limits-account small {
+  flex: none;
+  color: var(--muted);
+}
+.limits-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.limits-rows {
+  display: grid;
+  gap: 0;
+}
+.limit-row {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.limit-row:first-child {
+  border-top: 0;
+}
+.limit-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.limit-row-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.limit-row-value {
+  font-weight: 600;
+  color: var(--text);
+}
+.limit-row.low .limit-row-value {
+  color: var(--bad);
+}
+.limit-row.none .limit-row-value {
+  color: var(--muted);
+  font-weight: 500;
+}
+.limit-row-meta {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.limit-bar {
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--stroke);
+  overflow: hidden;
+}
+.limit-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.limit-row.low .limit-bar > span {
+  background: var(--bad);
+}
+.limits-credits {
+  color: var(--soft);
+  font-size: 12px;
+}
+.limits-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.limits-updated {
+  color: var(--muted);
+  font-size: 12px;
+}
+.limits-refresh {
+  height: 40px;
+  padding: 0 12px;
+  gap: 6px;
+  flex: none;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--stroke);
+}
+.limits-refresh:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--accent);
+}
+.limits-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.limits-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+@keyframes limits-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .limits-menu:popover-open {
+    animation: reveal 160ms var(--ease);
+    transform-origin: bottom left;
+  }
+  .limits-refresh[aria-busy] .lucide-refresh-cw,
+  .acct-refresh[aria-busy] .lucide-refresh-cw {
+    animation: limits-spin 1s linear infinite;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .limit-arc {
+    transition: none;
+  }
+}
 @media (forced-colors: active) {
   .effort-pill[aria-checked='true'] {
     outline: 2px solid ButtonText;
+  }
+  .limit-arc {
+    stroke: Highlight;
   }
 }

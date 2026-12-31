@@ -6,6 +6,7 @@ use crate::{
     events::Events,
     llm::{
         codex,
+        limits::AccountLimits,
         types::{Failure, Step},
     },
 };
@@ -61,6 +62,10 @@ fn exhausted(accounts: &[Account]) -> String {
 
 trait Transport {
     async fn send(&mut self, c: &Credentials) -> std::result::Result<(), Failure>;
+    /// Quota snapshot observed in the last response headers, if any.
+    fn take_limits(&mut self) -> Option<AccountLimits> {
+        None
+    }
 }
 struct ResponseStream<'a> {
     client: &'a reqwest::Client,
@@ -81,6 +86,9 @@ impl Transport for ResponseStream<'_> {
             |k, d| self.events.delta(k, d),
         )
         .await
+    }
+    fn take_limits(&mut self) -> Option<AccountLimits> {
+        self.turn.take_limits()
     }
 }
 
@@ -134,6 +142,7 @@ impl Backend {
         &self,
         mut transport: impl Transport,
         changed: impl Fn() + Clone + Send + 'static,
+        limits_changed: impl Fn(),
         mut switch: impl FnMut(&str, &str, &str),
     ) -> Result<()> {
         let mut exclude = HashSet::new();
@@ -168,6 +177,7 @@ impl Backend {
                 switch(&from, &a.email, reason)
             }
             let mut result = transport.send(&c.credentials).await;
+            self.save_observed(&a.id, &mut transport, &limits_changed);
             if matches!(result, Err(Failure::Unauthorized)) {
                 match self
                     .credential(&a.id, Some(c.version), changed.clone(), refresh(true))
@@ -175,7 +185,8 @@ impl Backend {
                 {
                     Ok(fresh) => {
                         c = fresh;
-                        result = transport.send(&c.credentials).await
+                        result = transport.send(&c.credentials).await;
+                        self.save_observed(&a.id, &mut transport, &limits_changed);
                     }
                     Err(_) => {
                         changed();
@@ -207,6 +218,50 @@ impl Backend {
         }
         Err(err(exhausted(&self.db.accounts()?)))
     }
+    fn save_observed(&self, id: &str, transport: &mut impl Transport, limits_changed: &impl Fn()) {
+        let Some(snapshot) = transport.take_limits() else {
+            return;
+        };
+        if self.db.save_limits(id, &snapshot).unwrap_or(false) {
+            limits_changed();
+        }
+    }
+
+    /// Fetches the account quota by hand. Uses the same refresh lock as
+    /// streaming requests, so a rotating token is refreshed only once.
+    pub async fn refresh_limits(&self, id: &str) -> Result<AccountLimits> {
+        let client = self.client.clone();
+        let first = client.clone();
+        let mut grant = self
+            .credential(
+                id,
+                None,
+                || {},
+                move |c| async move { oauth::refresh(&first, &c, false).await },
+            )
+            .await?;
+        let snapshot = match codex::usage(&client, &grant.credentials).await {
+            Ok(snapshot) => snapshot,
+            Err(Failure::Unauthorized) => {
+                let retry = client.clone();
+                grant = self
+                    .credential(
+                        id,
+                        Some(grant.version),
+                        || {},
+                        move |c| async move { oauth::refresh(&retry, &c, true).await },
+                    )
+                    .await?;
+                codex::usage(&client, &grant.credentials)
+                    .await
+                    .map_err(|e| err(e.description()))?
+            }
+            Err(e) => return Err(err(e.description())),
+        };
+        self.db.save_limits(id, &snapshot)?;
+        Ok(snapshot)
+    }
+
     pub async fn respond(
         &self,
         events: &Events,
@@ -215,6 +270,7 @@ impl Backend {
         turn: &mut codex::TurnState,
     ) -> Result<()> {
         let app = events.app.clone();
+        let limits_app = events.app.clone();
         self.rotate(
             ResponseStream {
                 client: &self.client,
@@ -225,6 +281,9 @@ impl Backend {
             },
             move || {
                 let _ = app.emit("accounts-changed", ());
+            },
+            move || {
+                let _ = limits_app.emit("limits-changed", ());
             },
             |from, to, reason| {
                 events.emit(
@@ -363,6 +422,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn observed_limits_are_saved_before_rotation() {
+        struct Quota(Option<AccountLimits>);
+        impl Transport for Quota {
+            async fn send(&mut self, c: &Credentials) -> std::result::Result<(), Failure> {
+                if c.email == "a" {
+                    Err(Failure::Limit(60))
+                } else {
+                    Ok(())
+                }
+            }
+            fn take_limits(&mut self) -> Option<AccountLimits> {
+                self.0.take()
+            }
+        }
+        let backend = fixture();
+        let snapshot = AccountLimits {
+            session: Some(crate::llm::limits::LimitWindow {
+                used_percent: 100.0,
+                window_minutes: Some(300),
+                resets_at: Some(1_700_000_000),
+            }),
+            weekly: None,
+            plan: None,
+            credits: None,
+            updated_at: 1_699_999_000,
+        };
+        let notified = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = notified.clone();
+        backend
+            .rotate(
+                Quota(Some(snapshot.clone())),
+                || {},
+                move || {
+                    flag.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                },
+                |_, _, _| {},
+            )
+            .await
+            .unwrap();
+        assert_eq!(notified.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let rows = backend.db.accounts().unwrap();
+        assert_eq!(rows[0].status, "limited");
+        assert_eq!(rows[0].limits.as_ref(), Some(&snapshot));
+        assert!(rows[1].limits.is_none());
+    }
+
+    #[tokio::test]
     async fn rotation_cooldown_priority_and_no_retry_on_interruption() {
         let backend = fixture();
         let db = &backend.db;
@@ -378,6 +484,7 @@ mod tests {
                         Ok(())
                     }
                 }),
+                || {},
                 || {},
                 |from, to, _| {
                     assert_eq!((from, to), ("a", "b"));
@@ -403,6 +510,7 @@ mod tests {
                         attempts.push(c.email.clone());
                         Err(Failure::Other("прервано".into()))
                     }),
+                    || {},
                     || {},
                     |_, _, _| panic!()
                 )
