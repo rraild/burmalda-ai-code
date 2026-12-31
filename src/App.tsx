@@ -7,6 +7,7 @@ import { OAuthDialog } from './components/OAuthDialog'
 import { UpdateDialog } from './components/UpdateDialog'
 import { Lightbox } from './components/Lightbox'
 import { QuestionDialog } from './components/QuestionDialog'
+import { CommandsDialog } from './components/CommandsDialog'
 import { useUpdates } from './stores/updateStore'
 import { cancel, notify, useChat } from './stores/chatStore'
 import { useAccounts } from './stores/accountStore'
@@ -73,7 +74,12 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (document.querySelector('dialog[open],:popover-open')) return
+      if (
+        document.querySelector(
+          'dialog[open],:popover-open,.composer-suggest',
+        )
+      )
+        return
       const sessions = useSessions.getState(),
         run = useChat.getState().chats[sessions.id]?.run,
         prefs = useSettings.getState()
@@ -126,6 +132,7 @@ export default function App() {
       {question && (
         <QuestionDialog key={question.requestId} sessionId={sessionId} event={question} />
       )}
+      <CommandsDialog />
       {tab ? (
         <SettingsModal />
       ) : (

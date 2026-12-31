@@ -432,6 +432,33 @@ pub fn context_get(state: State<Backend>, session_id: String) -> Result<Value> {
     state.db.context_state(&session_id)
 }
 #[tauri::command]
+pub fn commands_list(
+    state: State<Backend>,
+    session_id: String,
+) -> Result<Vec<crate::agent::slash::Command>> {
+    let (root, _) = state.db.root(&session_id)?;
+    Ok(crate::agent::slash::Command::load(&root))
+}
+#[tauri::command]
+pub fn commands_expand(
+    state: State<Backend>,
+    session_id: String,
+    name: String,
+    arguments: String,
+) -> Result<String> {
+    let (root, _) = state.db.root(&session_id)?;
+    crate::agent::slash::expand_command(&root, &name, &arguments)
+}
+// File paths for `@` autocomplete. The walk respects .gitignore and runs off
+// the async runtime because a large workspace can take a while to list.
+#[tauri::command]
+pub async fn workspace_files(state: State<'_, Backend>, session_id: String) -> Result<Vec<String>> {
+    let (root, _) = state.db.root(&session_id)?;
+    tokio::task::spawn_blocking(move || crate::agent::mentions::workspace_files(&root))
+        .await
+        .map_err(|_| err("Не удалось получить список файлов"))?
+}
+#[tauri::command]
 pub fn settings_get(state: State<Backend>) -> Result<db::Settings> {
     state.db.settings()
 }
@@ -702,11 +729,16 @@ pub async fn send_message(
             "Выберите модель и введите сообщение или прикрепите изображение",
         ));
     }
+    let (root, _) = state.db.root(&session_id)?;
+    // Mentioned files are read once when the message is sent and stored as
+    // `file` parts, so queued messages keep the same snapshot of their context.
+    let mentioned = crate::agent::mentions::file_parts(&root, &text);
     let mut runs = state.runs.lock().await;
     let busy =
         runs.values().any(|(id, _)| id == &session_id) || !state.db.queued(&session_id)?.is_empty();
     let files = state.take_pending(&session_id, &ids).await?;
-    let parts = user_parts(&text, &files);
+    let mut parts = user_parts(&text, &files);
+    parts.extend(mentioned);
     if busy {
         if let Err(e) =
             state
@@ -762,6 +794,66 @@ pub async fn send_message(
     drop(runs);
     launch(started);
     Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+}
+
+// Manual `/compact`: summarizes the old part of the chat with the current model
+// without generating a chat reply. The turn is registered in `runs` so new
+// messages are queued and a second compaction cannot start concurrently.
+#[tauri::command]
+pub async fn compact_session(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    session_id: String,
+    model: String,
+) -> Result<Value> {
+    if !catalog::valid_id(&model) {
+        return Err(err("Выберите модель и введите сообщение"));
+    }
+    let mut runs = state.runs.lock().await;
+    if runs.values().any(|(id, _)| id == &session_id) {
+        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
+    }
+    let (root, default_workspace, options, mut input, mut bounds) =
+        prepare(&state, &session_id, &model).await?;
+    let run_id = db::id();
+    let token = CancellationToken::new();
+    runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
+    drop(runs);
+    let events = Events {
+        app: app.clone(),
+        session: session_id.clone(),
+        run: run_id.clone(),
+        task: None,
+    };
+    let developer = crate::agent::runner::developer_prompt(&root, default_workspace, &options);
+    input.insert(0, types::message("developer", &developer));
+    for bound in &mut bounds {
+        bound.start += 1;
+    }
+    let limit = options.model.context_window.max(1);
+    let mut compacted = state.db.compacted(&session_id);
+    let outcome = crate::agent::runner::compact_now(
+        &state,
+        &events,
+        &options,
+        &token,
+        &mut input,
+        &mut bounds,
+        limit,
+        false,
+        &mut compacted,
+    )
+    .await;
+    state.runs.lock().await.remove(&run_id);
+    match outcome? {
+        crate::agent::runner::CompactOutcome::Compacted(tokens) => {
+            Ok(json!({"status": "compacted", "tokens": tokens}))
+        }
+        crate::agent::runner::CompactOutcome::Skipped => {
+            Err(err("Недостаточно истории для сжатия контекста"))
+        }
+        crate::agent::runner::CompactOutcome::Failed(reason) => Err(err(reason)),
+    }
 }
 
 #[tauri::command]

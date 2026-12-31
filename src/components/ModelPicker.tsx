@@ -82,11 +82,15 @@ export function ModelMenu({
   models,
   effort,
   select,
+  open,
+  onOpenChange,
 }: {
   model: string
   models: Model[]
   effort: string
   select: (model: string, effort: string) => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }) {
   const current = models.find((m) => m.id === model)
   const name = current?.name ?? modelName(model)
@@ -94,7 +98,7 @@ export function ModelMenu({
   const caption = choice === 'infinity' ? `∞ · ${levels[level]}` : levels[level]
   const label = `Модель: ${name}. Мощность: ${caption}`
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={onOpenChange}>
       <GlassButton asChild pull={false} tempo="quick" className="model-trigger">
         <PopoverTrigger aria-label={label} title={label}>
           <span className="model-name">{name}</span>
