@@ -40,6 +40,24 @@ export interface Settings {
   voiceSend: boolean
   voiceParagraphs: boolean
 }
+export interface Attachment {
+  id: string
+  name: string
+  mediaType: string
+  width: number
+  height: number
+  size: number
+}
+export type ImagePart = Omit<Attachment, 'id'> & { type: 'image'; attachmentId: string }
+export interface ImportResult {
+  added: Attachment[]
+  errors: string[]
+}
+export interface ToolImage {
+  mediaType: string
+  dataUrl: string
+  name?: string
+}
 export interface Tool {
   callId: string
   name: string
@@ -48,9 +66,11 @@ export interface Tool {
   diff?: string
   isError?: boolean
   running?: boolean
+  images?: ToolImage[]
 }
 export type Part =
   | { type: 'text' | 'reasoning' | 'error'; text: string }
+  | ImagePart
   | ({ type: 'tool_call' | 'tool_result' } & Tool)
 export interface Message {
   model?: string | null
@@ -61,6 +81,7 @@ export interface Message {
   status?: 'queued' | 'sent'
 }
 export interface AgentEvent extends Partial<Tool> {
+  images?: ToolImage[]
   requestId?: string
   root?: string
   type:

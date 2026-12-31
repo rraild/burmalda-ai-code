@@ -5,6 +5,7 @@ import { ChatView, Header } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
 import { OAuthDialog } from './components/OAuthDialog'
 import { UpdateDialog } from './components/UpdateDialog'
+import { Lightbox } from './components/Lightbox'
 import { useUpdates } from './stores/updateStore'
 import { cancel, notify, useChat } from './stores/chatStore'
 import { useAccounts } from './stores/accountStore'
@@ -106,6 +107,7 @@ export default function App() {
       </div>
       <OAuthDialog />
       <UpdateDialog />
+      <Lightbox />
       {tab ? (
         <SettingsModal />
       ) : (

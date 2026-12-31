@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { Message, Part, Session, Workspace } from '../lib/types'
 import { call } from '../lib/ipc'
+import { forgetAttachment } from '../lib/attachments'
 import { notify, useChat } from './chatStore'
 import { useSettings } from './settingsStore'
 
@@ -29,7 +30,12 @@ function merge(messages: Message[]) {
     for (const p of m.parts) {
       const last = parts.at(-1)
       if (p.type === 'tool_result' && last?.type === 'tool_call' && p.callId === last.callId)
-        Object.assign(last, { output: p.output, isError: p.isError, diff: p.diff })
+        Object.assign(last, {
+          output: p.output,
+          isError: p.isError,
+          diff: p.diff,
+          images: p.images,
+        })
       else parts.push(p)
     }
     const prev = result.at(-1)
@@ -150,12 +156,19 @@ export const useSessions = create<Sessions>((set, get) => ({
   async remove(sessionId) {
     try {
       await call('sessions_delete', { sessionId })
-      await get().refresh()
+      const chat = useChat.getState().chats[sessionId]
+      if (chat) {
+        for (const file of chat.attachments) forgetAttachment(file.id)
+        for (const message of [...chat.messages, ...chat.queue])
+          for (const part of message.parts)
+            if (part.type === 'image') forgetAttachment(part.attachmentId)
+      }
       useChat.setState((s) => {
         const chats = { ...s.chats }
         delete chats[sessionId]
         return { chats }
       })
+      await get().refresh()
       if (sessionId === get().id) {
         const first = get().sessions[0]
         if (first) await get().activate(first.id)

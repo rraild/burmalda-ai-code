@@ -7,6 +7,12 @@ export function MessageList({ id, children }: { id: string; children: ReactNode 
     follow = useRef(true)
   useLayoutEffect(() => {
     follow.current = true
+    const el = area.current!
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [id])
   useLayoutEffect(() => {
     if (follow.current) area.current!.scrollTop = area.current!.scrollHeight
@@ -15,6 +21,9 @@ export function MessageList({ id, children }: { id: string; children: ReactNode 
     <section
       className="messages"
       ref={area}
+      onLoadCapture={({ currentTarget: el }) => {
+        if (follow.current) el.scrollTop = el.scrollHeight
+      }}
       onScroll={({ currentTarget: a }) => {
         follow.current = a.scrollHeight - a.scrollTop - a.clientHeight < 65
       }}

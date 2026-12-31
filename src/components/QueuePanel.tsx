@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Clock, Pencil, Send, Trash2, X } from 'lucide-react'
 import { blank, useChat } from '../stores/chatStore'
-import type { Message } from '../lib/types'
+import { AttachmentThumb } from './AttachmentThumb'
+import { partImageAttachment } from '../lib/attachments'
+import type { ImagePart, Message } from '../lib/types'
 
-const textOf = (m: Message) => m.parts.map((p) => ('text' in p ? p.text : '')).join('')
+const textOf = (m: Message) => m.parts.map((p) => (p.type === 'text' ? p.text : '')).join('')
+const imagesOf = (m: Message) => m.parts.filter((p): p is ImagePart => p.type === 'image')
 
 export function QueuePanel({ id, disabled }: { id: string; disabled: boolean }) {
   const queue = useChat((s) => (s.chats[id] ?? blank).queue ?? [])
@@ -79,6 +82,9 @@ export function QueuePanel({ id, disabled }: { id: string; disabled: boolean }) 
                     rows={2}
                     value={value}
                     aria-label="Редактировать сообщение в очереди"
+                    placeholder={
+                      !textOf(m) && imagesOf(m).length ? 'Добавьте подпись к изображению…' : undefined
+                    }
                     onChange={(e) => setValue(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
@@ -115,7 +121,18 @@ export function QueuePanel({ id, disabled }: { id: string; disabled: boolean }) 
             <li key={m.id} className="queue-item" data-queue-id={m.id}>
               <div className="queue-body">
                 <span className="queue-badge">В очереди</span>
-                <p className="queue-text">{textOf(m)}</p>
+                {textOf(m) && <p className="queue-text">{textOf(m)}</p>}
+                {imagesOf(m).length > 0 && (
+                  <div className="queue-images">
+                    {imagesOf(m).map((p) => (
+                      <AttachmentThumb
+                        key={p.attachmentId}
+                        att={partImageAttachment(p)}
+                        variant="queued-image"
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="queue-actions">
                 <button
