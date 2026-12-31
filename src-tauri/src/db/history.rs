@@ -15,7 +15,7 @@ pub struct Settings {
     pub theme: String,
     pub model: String,
     pub effort: String,
-    pub confirm_bash: bool,
+    pub access: crate::tools::access::Access,
     pub voice_language: String,
     pub voice_auto: bool,
     pub voice_send: bool,
@@ -27,7 +27,7 @@ impl Default for Settings {
             theme: "dark".into(),
             model: types::MODELS[0].into(),
             effort: "medium".into(),
-            confirm_bash: true,
+            access: Default::default(),
             voice_language: "ru".into(),
             voice_auto: false,
             voice_send: false,
@@ -105,15 +105,19 @@ impl Db {
     }
     pub fn sessions(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id,effort FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
-        Ok(q.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,"workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?,"effort":r.get::<_,String>(5)?})))?.collect::<rusqlite::Result<_>>()?)
+        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id,effort,access FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
+        Ok(q.query_map([],|r|Ok(json!({
+            "id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,
+            "workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?,
+            "effort":r.get::<_,String>(5)?,"access":r.get::<_,String>(6)?
+        })))?.collect::<rusqlite::Result<_>>()?)
     }
     pub fn create(&self, w: Option<&str>) -> Result<String> {
         let key = id();
         let settings = self.settings()?;
         self.conn()?.execute(
-            "INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at,effort) VALUES(?,?,'Новый чат',?,?,?,?)",
-            params![key, w, settings.model, now(), now(), settings.effort],
+            "INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at,effort,access) VALUES(?,?,'Новый чат',?,?,?,?,?)",
+            params![key, w, settings.model, now(), now(), settings.effort,settings.access.as_str()],
         )?;
         Ok(key)
     }

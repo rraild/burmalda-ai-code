@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Settings2, Users, X, Mic } from 'lucide-react'
 import { useSettings } from '../stores/settingsStore'
+import { AccessPicker } from './AccessPicker'
 import { AccountsTab } from './AccountsTab'
 import { ModelPicker, EffortPicker } from './ModelPicker'
 import { useChat } from '../stores/chatStore'
@@ -34,15 +35,10 @@ function General() {
           select={(effort) => save({ effort })}
         />
       </div>
-      <label>
-        Подтверждать команды терминала
-        <input
-          type="checkbox"
-          role="switch"
-          checked={value.confirmBash}
-          onChange={(e) => save({ confirmBash: e.target.checked })}
-        />
-      </label>
+      <div className="setting">
+        Доступ в новых чатах
+        <AccessPicker defaults value={value.access} select={(access) => save({ access })} />
+      </div>
       <p>
         Команды запускаются с вашими правами. Они могут изменять файлы за пределами проекта и
         обращаться к сети.

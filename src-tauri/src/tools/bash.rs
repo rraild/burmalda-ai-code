@@ -166,6 +166,9 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Cold PowerShell startup on shared runners can take over eight seconds.
+    // Cancel on actual output and leave a separate deadline for hangs.
+    const STARTUP_TIMEOUT: u64 = 45;
     #[tokio::test]
     async fn live_output_and_stop() {
         let d = tempfile::tempdir().unwrap();
@@ -175,8 +178,10 @@ mod tests {
         } else {
             "echo начало; sleep 15"
         };
-        let o = run(d.path(), line, 8, &stop, |s| {
-            if s.contains("начало") {
+        let mut output = String::new();
+        let o = run(d.path(), line, STARTUP_TIMEOUT, &stop, |s| {
+            output.push_str(s);
+            if output.contains("начало") {
                 stop.cancel()
             }
         })
@@ -199,7 +204,7 @@ mod tests {
             $p.WaitForExit()"#;
         let mut output = String::new();
         let mut process = None;
-        let result = run(dir.path(), line, 8, &stop, |s| {
+        let result = run(dir.path(), line, STARTUP_TIMEOUT, &stop, |s| {
             output.push_str(s);
             if process.is_none() && output.contains('\n') {
                 let pid = output.trim().parse().unwrap();
@@ -222,7 +227,7 @@ mod tests {
     #[tokio::test]
     async fn exit_and_timeout() {
         let stop = CancellationToken::new();
-        let result = run(Path::new("."), "echo OK", 10, &stop, |_| {})
+        let result = run(Path::new("."), "echo OK", STARTUP_TIMEOUT, &stop, |_| {})
             .await
             .unwrap();
         assert!(!result.error && result.output.contains("OK"));

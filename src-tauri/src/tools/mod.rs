@@ -1,7 +1,9 @@
+pub mod access;
 mod bash;
 mod edit;
 mod fs;
 mod grep;
+use access::Access;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -78,15 +80,21 @@ fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .with_context(|| format!("Не указан параметр {key}"))
 }
-fn execute(root: &Path, name: &str, args: &Value, stop: &CancellationToken) -> Result<Output> {
+fn execute(
+    root: &Path,
+    name: &str,
+    args: &Value,
+    stop: &CancellationToken,
+    mode: Access,
+) -> Result<Output> {
     let output = match name {
-        "edit_file" | "write_file" => return edit::change(root, name, args, stop),
+        "edit_file" | "write_file" => return edit::change(root, name, args, stop, mode),
         "read_file" => fs::read(
-            &fs::resolve(root, arg(args, "path")?)?,
+            &fs::target(root, arg(args, "path")?, mode)?,
             args["offset"].as_u64().unwrap_or(1) as usize,
             args["limit"].as_u64().unwrap_or(2000) as usize,
         )?,
-        "list_dir" | "grep" | "glob" => grep::search(root, name, args, stop)?,
+        "list_dir" | "grep" | "glob" => grep::search(root, name, args, stop, mode)?,
         _ => bail!("Неизвестный инструмент: {name}"),
     };
     Ok(Output {
@@ -106,6 +114,7 @@ pub async fn run(
     name: &str,
     args: &Value,
     stop: &CancellationToken,
+    mode: Access,
     emit: impl FnMut(&str),
 ) -> Output {
     if name == "bash" {
@@ -123,7 +132,7 @@ pub async fn run(
         .unwrap_or_else(Output::fail);
     }
     let (root, name, args, cancel) = (root.to_owned(), name.to_owned(), args.clone(), stop.clone());
-    let worker = tokio::task::spawn_blocking(move || execute(&root, &name, &args, &cancel));
+    let worker = tokio::task::spawn_blocking(move || execute(&root, &name, &args, &cancel, mode));
     match worker.await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => Output::fail(format!("{e:#}")),

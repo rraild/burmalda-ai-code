@@ -17,7 +17,8 @@ use voice::{voice_cancel, voice_start, voice_stop};
 
 struct Backend {
     catalog: Mutex<Vec<llm::catalog::Model>>,
-    approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<tools::access::Decision>>>,
+    grants: Mutex<HashMap<String, std::collections::HashSet<[u8; 32]>>>,
     runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     db: db::Db,
     client: reqwest::Client,
@@ -40,6 +41,7 @@ pub fn run() {
             app.manage(Backend {
                 catalog: Default::default(),
                 approvals: Mutex::default(),
+                grants: Default::default(),
                 runs: Mutex::default(),
                 db: db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?,
                 client: reqwest::Client::builder()
@@ -76,6 +78,7 @@ pub fn run() {
             sessions_list,
             sessions_create,
             sessions_workspace,
+            sessions_access,
             sessions_rename,
             sessions_delete,
             sessions_messages,

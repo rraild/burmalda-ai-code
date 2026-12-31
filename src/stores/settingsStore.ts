@@ -20,7 +20,7 @@ export const useSettings = create<Prefs>((set, get) => ({
     model,
     effort: 'medium',
     theme: 'dark',
-    confirmBash: true,
+    access: 'ask',
     voiceLanguage: 'ru',
     voiceAuto: false,
     voiceSend: false,

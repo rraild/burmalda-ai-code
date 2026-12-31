@@ -5,6 +5,7 @@ use crate::{
     error::{Result, err},
     events::Events,
     llm::{catalog, types},
+    tools::access::{Access, Decision},
 };
 use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
@@ -138,28 +139,53 @@ impl Backend {
         &self,
         e: &Events,
         root: &std::path::Path,
+        name: &str,
         args: &serde_json::Value,
         stop: &CancellationToken,
     ) -> bool {
-        if self.db.settings().is_ok_and(|s| !s.confirm_bash) {
+        use sha2::{Digest, Sha256};
+        let key: [u8; 32] = Sha256::digest(json!([root, name, args]).to_string()).into();
+        if self
+            .grants
+            .lock()
+            .await
+            .get(&e.session)
+            .is_some_and(|set| set.contains(&key))
+        {
             return true;
         }
+        let request = db::id();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.approvals.lock().await.insert(e.run.clone(), tx);
+        self.approvals.lock().await.insert(request.clone(), tx);
         e.emit(
             "approval",
-            json!({"args":{"path":root,"command":args["command"]}}),
+            json!({"requestId":request,"root":root,"name":name,"args":args}),
         );
-        let result =
-            tokio::select! { _=stop.cancelled()=>false, answer=rx=>answer.unwrap_or(false) };
-        self.approvals.lock().await.remove(&e.run);
-        result
+        let result = tokio::select! { biased; _=stop.cancelled()=>Decision::Deny, answer=rx=>answer.unwrap_or(Decision::Deny) };
+        self.approvals.lock().await.remove(&request);
+        match result {
+            Decision::Allow => true,
+            Decision::Deny => false,
+            Decision::Always => {
+                self.grants
+                    .lock()
+                    .await
+                    .entry(e.session.clone())
+                    .or_default()
+                    .insert(key);
+                true
+            }
+        }
     }
 }
 #[tauri::command]
-pub async fn approve_command(state: State<'_, Backend>, run_id: String, allow: bool) -> Result<()> {
-    if let Some(tx) = state.approvals.lock().await.remove(&run_id) {
-        let _ = tx.send(allow);
+pub async fn approve_command(
+    state: State<'_, Backend>,
+    request_id: String,
+    decision: Decision,
+) -> Result<()> {
+    if let Some(tx) = state.approvals.lock().await.remove(&request_id) {
+        let _ = tx.send(decision);
     }
     Ok(())
 }
@@ -194,6 +220,26 @@ pub fn sessions_create(state: State<Backend>, workspace_id: Option<String>) -> R
     state.db.create(workspace_id.as_deref())
 }
 #[tauri::command]
+pub async fn sessions_access(
+    state: State<'_, Backend>,
+    session_id: String,
+    access: Access,
+) -> Result<()> {
+    let runs = state.runs.lock().await;
+    if runs.values().any(|(id, _)| id == &session_id) {
+        return Err(err("Остановите генерацию перед сменой доступа"));
+    }
+    if state.db.conn()?.execute(
+        "UPDATE sessions SET access=? WHERE id=?",
+        [access.as_str(), &session_id],
+    )? == 0
+    {
+        return Err(err("Чат не найден"));
+    }
+    state.grants.lock().await.remove(&session_id);
+    Ok(())
+}
+#[tauri::command]
 pub async fn sessions_workspace(
     state: State<'_, Backend>,
     session_id: String,
@@ -210,6 +256,7 @@ pub async fn sessions_workspace(
     {
         return Err(err("Чат не найден"));
     }
+    state.grants.lock().await.remove(&session_id);
     Ok(())
 }
 #[tauri::command]
@@ -232,7 +279,8 @@ pub async fn sessions_delete(state: State<'_, Backend>, session_id: String) -> R
     state
         .db
         .conn()?
-        .execute("DELETE FROM sessions WHERE id=?", [session_id])?;
+        .execute("DELETE FROM sessions WHERE id=?", [&session_id])?;
+    state.grants.lock().await.remove(&session_id);
     Ok(())
 }
 #[tauri::command]
@@ -282,13 +330,14 @@ pub async fn send_message(
         return Err(err("В этом чате уже выполняется задача"));
     }
     let root = state.db.root(&session_id)?;
-    let effort: String = state.db.conn()?.query_row(
-        "SELECT effort FROM sessions WHERE id=?",
+    let (effort, access): (String, String) = state.db.conn()?.query_row(
+        "SELECT effort,access FROM sessions WHERE id=?",
         [&session_id],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let turn = crate::agent::runner::Options {
         effort: info.effort(&effort),
+        access: Access::from_db(&access),
         model: info,
     };
     let mut input = state.db.input(&session_id)?;

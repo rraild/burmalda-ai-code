@@ -1,9 +1,29 @@
+use super::access::{Access, sensitive};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
 };
+
+pub fn target(root: &Path, path: &str, mode: Access) -> Result<PathBuf> {
+    if mode == Access::Full {
+        let p = std::path::absolute(root.join(path))?;
+        return if p.exists() {
+            Ok(dunce::canonicalize(p)?)
+        } else {
+            Ok(p)
+        };
+    }
+    let p = resolve(root, path)?;
+    if mode == Access::Auto {
+        ensure!(
+            !p.strip_prefix(root)?.iter().any(sensitive),
+            "Нужен запрос разрешения"
+        );
+    }
+    Ok(p)
+}
 
 // The root is canonicalized once, before the first model request. Check each existing
 // ancestor separately so even a missing leaf below a junction cannot leave the root.
@@ -60,6 +80,22 @@ pub fn read(p: &Path, offset: usize, limit: usize) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outside_requires_full() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("external");
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(&dst, "ok").unwrap();
+        for path in [dst.to_str().unwrap(), "../external"] {
+            assert!(target(&root, path, Access::Auto).is_err());
+            assert!(target(&root, path, Access::Ask).is_err());
+            assert_eq!(
+                target(&root, path, Access::Full).unwrap(),
+                dunce::canonicalize(&dst).unwrap()
+            );
+        }
+    }
     use super::*;
     #[test]
     fn rejects_escapes_and_binary() {

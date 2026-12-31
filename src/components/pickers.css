@@ -1,3 +1,31 @@
+.access {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.access-panel {
+  width: 336px;
+}
+.access-panel button {
+  align-items: flex-start;
+  gap: 12px;
+  font-weight: 650;
+}
+.access-panel button span {
+  flex: 1;
+}
+.access-panel small {
+  display: block;
+  color: var(--muted);
+  font-weight: 450;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 3px;
+}
+@media (max-width: 1130px) {
+  .composer .access span {
+    display: none;
+  }
+}
 .floating {
   position: fixed;
   margin: 0;
