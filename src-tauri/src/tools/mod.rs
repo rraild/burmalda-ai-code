@@ -49,6 +49,12 @@ pub fn schemas() -> Vec<Value> {
             &["url"],
         ),
         tool(
+            "skill",
+            "Load the full instructions of an available skill by name. Use it when the task matches a skill from the system prompt.",
+            json!({"name":s}),
+            &["name"],
+        ),
+        tool(
             "read_file",
             "Read a UTF-8 file, with 1-based line numbers. Default limit: 2000. PNG, JPEG, WebP and GIF images are returned as image content.",
             json!({"path":s,"offset":n,"limit":n}),
@@ -173,6 +179,7 @@ fn execute(
     let output = match name {
         "edit_file" | "write_file" => return edit::change(root, name, args, stop, mode),
         "apply_patch" => return patch::apply(root, args, stop, mode),
+        "skill" => crate::agent::context::skill_tool(root, args)?,
         "read_file" => {
             let path = fs::target(root, arg(args, "path")?, mode)?;
             if attachments::looks_like_image(&path) {
