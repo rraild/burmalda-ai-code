@@ -3,6 +3,7 @@ import {
   SquarePen,
   MessageSquare,
   ShieldQuestion,
+  MessageCircleQuestion,
   Ellipsis,
   Pencil,
   Trash2,
@@ -21,7 +22,8 @@ function Row({ row }: { row: Session }) {
     folder =
       workspaces.find((w) => w.id === row.workspaceId) ?? workspaces.find((w) => w.isDefault),
     run = useChat((s) => s.chats[row.id]?.run),
-    waiting = useChat((s) => !!s.chats[row.id]?.approval)
+    waiting = useChat((s) => !!s.chats[row.id]?.approval || !!s.chats[row.id]?.question),
+    asking = useChat((s) => !s.chats[row.id]?.approval && !!s.chats[row.id]?.question)
   const [mode, set] = useState(''),
     [text, change] = useState(row.title)
   const close = () => set('')
@@ -108,7 +110,9 @@ function Row({ row }: { row: Session }) {
               set('menu')
             }}
           >
-            {waiting ? (
+            {asking ? (
+              <MessageCircleQuestion className="warm" />
+            ) : waiting ? (
               <ShieldQuestion className="warm" />
             ) : run ? (
               <LoaderCircle className="animate-spin" />
@@ -117,7 +121,11 @@ function Row({ row }: { row: Session }) {
             )}
             <span className="truncate">
               {row.title}
-              {waiting ? <small className="block truncate warm">Нужно разрешение</small> : null}
+              {waiting ? (
+                <small className="block truncate warm">
+                  {asking ? 'Нужен ответ' : 'Нужно разрешение'}
+                </small>
+              ) : null}
             </span>
           </button>
           <button className="icon more" title="Действия с чатом" onClick={() => set('menu')}>

@@ -198,6 +198,48 @@ impl Backend {
             }
         }
     }
+    // Emits a question event and waits for the UI modal. A cancelled run, a
+    // closed modal or Stop resolves the wait with a plain tool result.
+    pub(crate) async fn ask(
+        &self,
+        e: &Events,
+        args: &Value,
+        stop: &CancellationToken,
+    ) -> crate::tools::Output {
+        let questions = match crate::agent::question::parse(args) {
+            Ok(questions) => questions,
+            Err(error) => return crate::tools::Output::fail(format!("{error:#}")),
+        };
+        let request = db::id();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.questions.lock().await.insert(
+            request.clone(),
+            crate::agent::question::Pending {
+                questions: questions.clone(),
+                tx,
+            },
+        );
+        e.emit(
+            "question",
+            json!({"requestId": request, "questions": questions}),
+        );
+        let result = tokio::select! {
+            biased;
+            _ = stop.cancelled() => None,
+            answer = rx => answer.ok().flatten(),
+        };
+        self.questions.lock().await.remove(&request);
+        match result {
+            Some(output) => crate::tools::Output {
+                output,
+                ..Default::default()
+            },
+            None => crate::tools::Output {
+                output: "Пользователь не ответил на вопрос (вопрос отменён).".into(),
+                ..Default::default()
+            },
+        }
+    }
 }
 #[tauri::command]
 pub async fn approve_command(
@@ -209,6 +251,15 @@ pub async fn approve_command(
         let _ = tx.send(decision);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn answer_question(
+    state: State<'_, Backend>,
+    request_id: String,
+    answers: Option<Value>,
+) -> Result<()> {
+    crate::agent::question::answer(&state.questions, &request_id, answers).await
 }
 
 #[tauri::command]
@@ -335,6 +386,10 @@ pub async fn sessions_messages(
     session_id: String,
 ) -> Result<Vec<db::Message>> {
     state.db.messages(&session_id)
+}
+#[tauri::command]
+pub fn todos_list(state: State<Backend>, session_id: String) -> Result<Vec<Value>> {
+    state.db.todos(&session_id)
 }
 #[tauri::command]
 pub fn settings_get(state: State<Backend>) -> Result<db::Settings> {

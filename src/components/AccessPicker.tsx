@@ -137,6 +137,11 @@ function PermissionDialog({
     </dialog>
   )
 }
+const toolTitles: Record<string, string> = {
+  todowrite: 'обновить план',
+  todoread: 'прочитать план',
+  question: 'задать вопрос',
+}
 export function Approval({ event }: { event: AgentEvent }) {
   const [pending, set] = useState(false)
   const { sessionId, requestId, root, name, args } = event
@@ -162,7 +167,7 @@ export function Approval({ event }: { event: AgentEvent }) {
     ? `Открыть домен ${domain}?`
     : browserDownload
       ? `Скачать файл ${filename}?`
-      : `Разрешить ${name}?`
+      : `Разрешить ${toolTitles[name ?? ''] ?? name}?`
   return (
     <PermissionDialog title={title} cancel={() => answer('deny')}>
       {browserDomain ? (

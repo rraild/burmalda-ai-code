@@ -60,6 +60,28 @@ export interface ToolImage {
   dataUrl: string
   name?: string
 }
+export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled'
+export type TodoPriority = 'high' | 'medium' | 'low'
+export interface Todo {
+  id: string
+  content: string
+  status: TodoStatus
+  priority: TodoPriority
+}
+export interface QuestionOption {
+  label: string
+  description: string
+}
+export interface QuestionSpec {
+  header: string
+  question: string
+  options: QuestionOption[]
+  multiple: boolean
+}
+export interface QuestionAnswer {
+  question: string
+  answers: string[]
+}
 export interface Tool {
   callId: string
   name: string
@@ -86,6 +108,8 @@ export interface AgentEvent extends Partial<Tool> {
   images?: ToolImage[]
   requestId?: string
   root?: string
+  questions?: QuestionSpec[]
+  todos?: Todo[]
   type:
     | 'run_started'
     | 'text_delta'
@@ -97,6 +121,8 @@ export interface AgentEvent extends Partial<Tool> {
     | 'account_switch'
     | 'usage'
     | 'approval'
+    | 'question'
+    | 'todo_update'
   sessionId: string
   runId: string
   messageId?: string

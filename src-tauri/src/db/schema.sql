@@ -25,3 +25,7 @@ CREATE TABLE IF NOT EXISTS attachments(
 );
 CREATE INDEX IF NOT EXISTS by_message_attachments ON attachments(message_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS todos(
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  data TEXT NOT NULL, updated_at INTEGER NOT NULL
+);

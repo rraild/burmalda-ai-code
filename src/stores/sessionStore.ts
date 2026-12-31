@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Message, Part, Session, Workspace } from '../lib/types'
+import type { Message, Part, Session, Todo, Workspace } from '../lib/types'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
 import { notify, useChat } from './chatStore'
@@ -44,6 +44,12 @@ function merge(messages: Message[]) {
     else result.push({ ...m, parts })
   }
   return result
+}
+// Restores the persisted plan of a chat that was not loaded yet. When the chat
+// is already in memory the live state is newer than the database snapshot.
+function handleTodos(id: string, todos: Todo[]) {
+  const chat = useChat.getState().chats[id]
+  if (!chat) useChat.getState().patch(id, { todos })
 }
 export const useSessions = create<Sessions>((set, get) => ({
   workspaces: [],
@@ -120,11 +126,17 @@ export const useSessions = create<Sessions>((set, get) => ({
       loading: true,
     })
     try {
-      if (!useChat.getState().chats[id]) {
-        const loaded = merge(await call<Message[]>('sessions_messages', { sessionId: id }))
+      const cached = useChat.getState().chats[id]
+      const [loaded, todos] = await Promise.all([
+        cached ? null : call<Message[]>('sessions_messages', { sessionId: id }),
+        call<Todo[]>('todos_list', { sessionId: id }).catch(() => cached?.todos ?? []),
+      ])
+      handleTodos(id, todos)
+      if (loaded) {
+        const merged = merge(loaded)
         useChat.getState().patch(id, {
-          messages: loaded.filter((m) => m.status !== 'queued'),
-          queue: loaded.filter((m) => m.status === 'queued'),
+          messages: merged.filter((m) => m.status !== 'queued'),
+          queue: merged.filter((m) => m.status === 'queued'),
         })
       }
     } catch (e) {
