@@ -3,6 +3,7 @@ import {
   PanelLeft,
   SquarePen,
   MessageSquare,
+  ShieldQuestion,
   Ellipsis,
   Pencil,
   Trash2,
@@ -22,7 +23,8 @@ import type { Session } from '../lib/types'
 function Row({ row }: { row: Session }) {
   const { id, activate, remove, rename, workspaces } = useSessions(),
     folder = workspaces.find((w) => w.id === row.workspaceId),
-    run = useChat((s) => s.chats[row.id]?.run)
+    run = useChat((s) => s.chats[row.id]?.run),
+    waiting = useChat((s) => !!s.chats[row.id]?.approval)
   const [mode, set] = useState(''),
     [text, change] = useState(row.title)
   const close = () => set('')
@@ -107,10 +109,18 @@ function Row({ row }: { row: Session }) {
               set('menu')
             }}
           >
-            {run ? <LoaderCircle className="animate-spin" /> : <MessageSquare />}
+            {waiting ? (
+              <ShieldQuestion className="warm" />
+            ) : run ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <MessageSquare />
+            )}
             <span className="truncate">
               {row.title}
-              {folder && (
+              {waiting ? (
+                <small className="block truncate warm">Нужно разрешение</small>
+              ) : folder && (
                 <small className="block truncate text-[var(--muted)]">{folder.name}</small>
               )}
             </span>
