@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
+import { undoSummary } from '../lib/undo'
 import type {
   AgentEvent,
   Attachment,
@@ -9,6 +10,8 @@ import type {
   Part,
   QuestionAnswer,
   Todo,
+  UndoInfo,
+  UndoResult,
 } from '../lib/types'
 
 type Chat = {
@@ -23,6 +26,8 @@ type Chat = {
   pending?: boolean
   approval?: AgentEvent
   question?: AgentEvent
+  undo?: UndoInfo | null
+  undoBusy?: boolean
 }
 export const blank: Chat = {
   messages: [],
@@ -43,6 +48,8 @@ interface Chats {
   queueSend: (id: string, messageId: string) => Promise<void>
   queueDelete: (id: string, messageId: string) => Promise<void>
   queueEdit: (id: string, messageId: string, text: string) => Promise<boolean>
+  loadUndo: (id: string) => Promise<void>
+  undoLast: (id: string) => Promise<void>
   answerQuestion: (
     id: string,
     requestId: string,
@@ -206,6 +213,30 @@ export const useChat = create<Chats>((set, get) => ({
       return false
     }
   },
+  async loadUndo(id) {
+    try {
+      const info = await call<UndoInfo>('undo_info', { sessionId: id })
+      if (get().chats[id]) get().patch(id, { undo: info })
+    } catch {
+      // Undo is optional UI state; a failed refresh must not disturb the chat.
+    }
+  },
+  async undoLast(id) {
+    const chat = get().chats[id] ?? blank
+    const runId = chat.undo?.runId
+    if (!runId || chat.run || chat.pending || chat.undoBusy) return
+    get().patch(id, { undoBusy: true })
+    try {
+      const result = await call<UndoResult>('undo_turn', { sessionId: id, runId })
+      if (!get().chats[id]) return
+      get().patch(id, { undo: result.info, undoBusy: false })
+      get().notify(undoSummary(result))
+    } catch (e) {
+      if (get().chats[id]) get().patch(id, { undoBusy: false })
+      get().notify(e)
+      void get().loadUndo(id)
+    }
+  },
   async answerQuestion(id, requestId, answers) {
     await call('answer_question', { requestId, answers })
     const chat = get().chats[id]
@@ -354,6 +385,8 @@ export const useChat = create<Chats>((set, get) => ({
             ? { context: { ...chat.context, compacting: false } }
             : {}),
         })
+        // File changes of this turn are journaled, so refresh the undo action.
+        void get().loadUndo(id)
         break
       default:
         return

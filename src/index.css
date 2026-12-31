@@ -2265,6 +2265,47 @@ dialog.commands-dialog[open] {
     padding-inline: 16px;
   }
 }
+/* Undo of the latest assistant turn's file changes. */
+.undo-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -12px 0 28px;
+  min-width: 0;
+}
+.undo-trigger {
+  height: 40px;
+  padding: 0 12px;
+  gap: 8px;
+  flex: none;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--stroke);
+}
+.undo-trigger:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--accent);
+}
+.undo-trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.undo-trigger svg {
+  width: 16px;
+  height: 16px;
+}
+.undo-files {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
 @media (prefers-reduced-motion: no-preference) {
   .composer-suggest {
     animation: reveal 140ms var(--ease);

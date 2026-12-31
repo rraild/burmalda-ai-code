@@ -857,6 +857,26 @@ pub async fn compact_session(
 }
 
 #[tauri::command]
+pub fn undo_info(state: State<Backend>, session_id: String) -> Result<crate::undo::UndoInfo> {
+    crate::undo::info(&state.db, &session_id)
+}
+
+// Reverts files changed by the latest assistant turn. The runs lock keeps a
+// new turn from starting between the snapshot check and the restore.
+#[tauri::command]
+pub async fn undo_turn(
+    state: State<'_, Backend>,
+    session_id: String,
+    run_id: Option<String>,
+) -> Result<crate::undo::UndoResult> {
+    let runs = state.runs.lock().await;
+    if runs.values().any(|(id, _)| id == &session_id) {
+        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
+    }
+    crate::undo::apply(&state.db, &session_id, run_id.as_deref())
+}
+
+#[tauri::command]
 pub async fn queue_send(
     app: AppHandle,
     state: State<'_, Backend>,

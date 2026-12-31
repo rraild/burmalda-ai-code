@@ -627,10 +627,99 @@ impl Db {
         }
         Ok((items, bounds))
     }
+    // File changes are journaled per assistant run. The first write in a turn
+    // keeps the state from before the turn; later writes in the same turn only
+    // refresh the final state. A file that ends up unchanged is not journaled.
+    pub fn record_file_undo(
+        &self,
+        session: &str,
+        run: &str,
+        path: &str,
+        target: &str,
+        original: Option<&[u8]>,
+        final_data: Option<&[u8]>,
+    ) -> Result<()> {
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<(i64, Option<Vec<u8>>)> = tx
+            .query_row(
+                "SELECT id,original FROM file_undo WHERE run_id=? AND target=?",
+                params![run, target],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, first)) = existing {
+            if first.as_deref() == final_data {
+                tx.execute("DELETE FROM file_undo WHERE id=?", [id])?;
+            } else {
+                tx.execute(
+                    "UPDATE file_undo SET path=?,final=? WHERE id=?",
+                    params![path, final_data, id],
+                )?;
+            }
+        } else if original != final_data {
+            tx.execute(
+                "INSERT INTO file_undo(session_id,run_id,path,target,original,final,created_at) VALUES(?,?,?,?,?,?,?)",
+                params![session, run, path, target, original, final_data, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn latest_undo(&self, session: &str) -> Result<Vec<UndoRecord>> {
+        let db = self.conn()?;
+        let run: Option<String> = db
+            .query_row(
+                "SELECT run_id FROM file_undo WHERE session_id=? ORDER BY id DESC LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(run) = run else {
+            return Ok(vec![]);
+        };
+        let mut q = db.prepare(
+            "SELECT id,run_id,path,target,original,final FROM file_undo WHERE session_id=? AND run_id=? ORDER BY id",
+        )?;
+        let rows = q
+            .query_map(params![session, run], |r| {
+                Ok(UndoRecord {
+                    id: r.get(0)?,
+                    run_id: r.get(1)?,
+                    path: r.get(2)?,
+                    target: r.get(3)?,
+                    original: r.get(4)?,
+                    final_data: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+    pub fn delete_undo_rows(&self, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for id in ids {
+            tx.execute("DELETE FROM file_undo WHERE id=?", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
     #[cfg(test)]
     pub fn input(&self, session: &str, store: &attachments::Store) -> Result<Vec<Value>> {
         Ok(self.context(session, store)?.0)
     }
+}
+
+pub struct UndoRecord {
+    pub id: i64,
+    pub run_id: String,
+    pub path: String,
+    pub target: String,
+    pub original: Option<Vec<u8>>,
+    pub final_data: Option<Vec<u8>>,
 }
 
 #[cfg(test)]

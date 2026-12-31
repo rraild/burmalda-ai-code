@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 mod history;
-pub use history::{Message, Settings};
+pub use history::{Message, Settings, UndoRecord};
 
 // All pool mutations, including the timer and UI commands, share this mutex.
 // Network requests run outside the lock and commit against the grant they used.
