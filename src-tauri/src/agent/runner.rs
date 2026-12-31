@@ -27,7 +27,7 @@ pub fn replay(input: &mut Vec<Value>, parts: &[Value]) {
 pub async fn run(
     state: &Backend,
     e: &Events,
-    root: &Path,
+    root: Option<&Path>,
     model: &str,
     mut input: Vec<Value>,
     stop: &CancellationToken,
@@ -36,7 +36,7 @@ pub async fn run(
         0,
         types::message("developer", &prompt::instructions(root, model)),
     );
-    let schemas = tools::schemas();
+    let schemas = root.map_or_else(Vec::new, |_| tools::schemas());
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..50 {
         let mut step = Step::default();
@@ -88,13 +88,17 @@ pub async fn run(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
-            } else if name == "bash" && !state.approve(e, root, &args, stop).await {
-                tools::Output::fail("Запуск команды отклонён")
+            } else if let Some(root) = root {
+                if name == "bash" && !state.approve(e, root, &args, stop).await {
+                    tools::Output::fail("Запуск команды отклонён")
+                } else {
+                    tools::run(root, name, &args, stop, |chunk| {
+                        e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
+                    })
+                    .await
+                }
             } else {
-                tools::run(root, name, &args, stop, |chunk| {
-                    e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
-                })
-                .await
+                tools::Output::fail("Без папки проекта инструменты недоступны")
             };
             let end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
             e.emit("tool_end", end.clone());
