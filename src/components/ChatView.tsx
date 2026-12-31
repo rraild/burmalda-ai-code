@@ -1,4 +1,4 @@
-import { PanelLeft, Square, FolderPlus } from 'lucide-react'
+import { PanelLeft, Square, FolderPlus, ShieldQuestion, ArrowRight } from 'lucide-react'
 import { EmptyState } from './EmptyState'
 import { AccountPill } from './AccountsTab'
 import { useAccounts } from '../stores/accountStore'
@@ -8,6 +8,21 @@ import { cancel, useChat } from '../stores/chatStore'
 import { Composer } from './Composer'
 import { MessageList } from './MessageList'
 import { ModelPicker } from './ModelPicker'
+
+function PendingApproval() {
+  const { id, sessions, activate } = useSessions()
+  const waiting = useChat((s) => sessions.find((row) => row.id !== id && s.chats[row.id]?.approval))
+  if (!waiting) return null
+  return (
+    <div role="status" className="flex justify-center px-4 pt-2">
+      <button className="max-w-full bg-[var(--warm)]" onClick={() => activate(waiting.id)}>
+        <ShieldQuestion className="warm" />
+        <span className="truncate">Нужно разрешение: {waiting.title}</span>
+        <ArrowRight />
+      </button>
+    </div>
+  )
+}
 
 export function ChatView({ collapsed, show }: { collapsed: boolean; show: () => void }) {
   const { workspace, pick, id, model, select, sessions, loading } = useSessions(),
@@ -47,6 +62,7 @@ export function ChatView({ collapsed, show }: { collapsed: boolean; show: () => 
         <ModelPicker {...{ model, models, select }} />
         <AccountPill />
       </header>
+      <PendingApproval />
       <MessageList id={id}>
         <EmptyState />
       </MessageList>
