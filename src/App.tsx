@@ -86,8 +86,10 @@ export default function App() {
         }
       }
     }
-    window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    // Capture before a popup handles Escape: with reduced motion it may close
+    // synchronously, and the same key must not also stop the running reply.
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
   }, [])
   return (
     <div className="shell">
