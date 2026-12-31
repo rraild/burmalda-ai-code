@@ -18,7 +18,8 @@ import type { Session } from '../lib/types'
 
 function Row({ row }: { row: Session }) {
   const { id, activate, remove, rename, workspaces } = useSessions(),
-    folder = workspaces.find((w) => w.id === row.workspaceId),
+    folder =
+      workspaces.find((w) => w.id === row.workspaceId) ?? workspaces.find((w) => w.isDefault),
     run = useChat((s) => s.chats[row.id]?.run),
     waiting = useChat((s) => !!s.chats[row.id]?.approval)
   const [mode, set] = useState(''),
@@ -100,7 +101,7 @@ function Row({ row }: { row: Session }) {
           <button
             className="row min-w-0"
             aria-current={row.id === id ? 'page' : undefined}
-            title={row.title + ' · ' + (folder?.path ?? 'Без папки')}
+            title={row.title + ' · ' + (folder?.path ?? 'Папка по умолчанию')}
             onClick={() => activate(row.id)}
             onContextMenu={(e) => {
               e.preventDefault()
