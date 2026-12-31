@@ -179,6 +179,7 @@ mod tests {
         let body = types::request(
             "s",
             types::MODELS[0],
+            "high",
             &[
                 types::message("developer", "prompt"),
                 types::message("user", "hi"),
@@ -204,6 +205,9 @@ mod tests {
         assert!(!h.contains_key("OpenAI-Beta"));
         assert_eq!(body["input"][0]["role"], "developer");
         assert_eq!(body["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(body["reasoning"]["effort"], "high");
+        let chat = types::request("s", "gpt-5.5", "low", &[], &[]);
+        assert!(chat["tools"].as_array().unwrap().is_empty());
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
         c.email = "b".into();
         assert!(

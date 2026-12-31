@@ -32,9 +32,15 @@ pub fn message(role: &str, text: &str) -> Value {
     json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
 }
 
-pub fn request(session: &str, model: &str, input: &[Value], tools: &[Value]) -> Value {
+pub fn request(
+    session: &str,
+    model: &str,
+    effort: &str,
+    input: &[Value],
+    tools: &[Value],
+) -> Value {
     json!({"model":model,"stream":true,"input":input,"tools":tools,"tool_choice":"auto","parallel_tool_calls":false,
-        "reasoning":{"effort":"medium","summary":"auto"},"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":session})
+        "reasoning":{"effort":effort,"summary":"auto"},"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":session})
 }
 
 #[derive(Default)]

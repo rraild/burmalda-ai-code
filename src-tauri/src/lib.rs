@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use voice::{voice_cancel, voice_start, voice_stop};
 
 struct Backend {
+    catalog: Mutex<Vec<llm::catalog::Model>>,
     approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
     runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     db: db::Db,
@@ -37,6 +38,7 @@ pub fn run() {
                 std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
             }
             app.manage(Backend {
+                catalog: Default::default(),
                 approvals: Mutex::default(),
                 runs: Mutex::default(),
                 db: db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?,
@@ -62,6 +64,7 @@ pub fn run() {
             accounts_relogin,
             cancel_oauth,
             models,
+            sessions_model,
             open_link,
             voice_start,
             voice_stop,

@@ -1,7 +1,6 @@
 use std::path::Path;
 
-pub fn instructions(root: Option<&Path>, model: &str) -> String {
-    let display = crate::llm::types::name(model);
+pub fn instructions(root: Option<&Path>, model: &str, display: &str) -> String {
     let Some(root) = root else {
         return format!(
             "Ты AI-агент для программирования. Модель, на которой ты работаешь: {display} ({model}), провайдер OpenAI. Это обычный чат без папки проекта. Инструменты недоступны. Ты не можешь читать и изменять файлы или выполнять команды. Отвечай по-русски, помогай с примерами кода. Если нужен доступ к файлам, предложи нажать «Выбрать папку». Не выдавай старые результаты за текущее состояние проекта."
@@ -16,8 +15,8 @@ pub fn instructions(root: Option<&Path>, model: &str) -> String {
 
 #[test]
 fn identifies_the_selected_model() {
-    let text = instructions(Some(Path::new(".")), "gpt-6.3-astra");
-    assert!(instructions(None, "gpt-5.5").contains("Инструменты недоступны"));
+    let text = instructions(Some(Path::new(".")), "gpt-6.3-astra", "GPT-6.3 Astra");
+    assert!(instructions(None, "gpt-5.5", "GPT-5.5").contains("Инструменты недоступны"));
     assert!(text.contains("GPT-6.3 Astra (gpt-6.3-astra), провайдер OpenAI."));
     assert!(!text.contains("Burmalda"));
 }

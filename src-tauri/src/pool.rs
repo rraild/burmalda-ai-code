@@ -248,6 +248,7 @@ mod tests {
     }
     fn fixture() -> Backend {
         let backend = Backend {
+            catalog: Default::default(),
             approvals: Default::default(),
             runs: Default::default(),
             db: crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),

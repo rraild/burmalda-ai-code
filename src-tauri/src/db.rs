@@ -80,6 +80,15 @@ impl Db {
             // Older messages have no reliable source model; leave them unlabelled.
             c.execute_batch("ALTER TABLE messages ADD COLUMN model TEXT")?;
         }
+        if !c
+            .prepare("SELECT * FROM sessions")?
+            .column_names()
+            .contains(&"effort")
+        {
+            c.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium'",
+            )?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

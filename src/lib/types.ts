@@ -13,7 +13,13 @@ export interface Workspace {
   name: string
   path: string
 }
+export interface Model {
+  id: string
+  name: string
+  levels: string[]
+}
 export interface Session {
+  effort: string
   id: string
   title: string
   model: string
@@ -21,6 +27,7 @@ export interface Session {
   updatedAt: number
 }
 export interface Settings {
+  effort: string
   theme: 'dark' | 'light' | 'system'
   model: string
   confirmBash: boolean

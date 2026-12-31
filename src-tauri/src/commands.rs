@@ -4,7 +4,7 @@ use crate::{
     db::{self, Account},
     error::{Result, err},
     events::Events,
-    llm::types,
+    llm::{catalog, types},
 };
 use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
@@ -85,8 +85,32 @@ pub async fn cancel_oauth(state: State<'_, Backend>) -> Result<()> {
 }
 
 #[tauri::command]
-pub fn models() -> Vec<&'static str> {
-    types::MODELS.to_vec()
+pub async fn models(state: State<'_, Backend>, remote: bool) -> Result<Vec<catalog::Model>> {
+    if !remote {
+        return Ok(catalog::fallback());
+    }
+    let models = catalog::fetch(&state)
+        .await
+        .unwrap_or_else(catalog::fallback);
+    *state.catalog.lock().await = models.clone();
+    Ok(models)
+}
+
+#[tauri::command]
+pub async fn sessions_model(
+    state: State<'_, Backend>,
+    session_id: String,
+    model: String,
+    effort: String,
+) -> Result<()> {
+    if !catalog::valid_id(&model) || !catalog::valid_effort(&effort) {
+        return Err(err("Некорректная модель или мощность"));
+    }
+    state.db.conn()?.execute(
+        "UPDATE sessions SET model=?,effort=? WHERE id=?",
+        [model, effort, session_id],
+    )?;
+    Ok(())
 }
 
 use serde_json::json;
@@ -242,14 +266,31 @@ pub async fn send_message(
     text: String,
     model: String,
 ) -> Result<String> {
-    if !types::MODELS.contains(&model.as_str()) || text.trim().is_empty() {
+    if !catalog::valid_id(&model) || text.trim().is_empty() {
         return Err(err("Выберите модель и введите сообщение"));
     }
+    let info = state
+        .catalog
+        .lock()
+        .await
+        .iter()
+        .find(|m| m.id == model)
+        .cloned()
+        .unwrap_or_else(|| catalog::Model::fallback(&model));
     let mut runs = state.runs.lock().await;
     if runs.values().any(|(id, _)| id == &session_id) {
         return Err(err("В этом чате уже выполняется задача"));
     }
     let root = state.db.root(&session_id)?;
+    let effort: String = state.db.conn()?.query_row(
+        "SELECT effort FROM sessions WHERE id=?",
+        [&session_id],
+        |r| r.get(0),
+    )?;
+    let turn = crate::agent::runner::Options {
+        effort: info.effort(&effort),
+        model: info,
+    };
     let mut input = state.db.input(&session_id)?;
     state.db.append(
         &session_id,
@@ -270,7 +311,7 @@ pub async fn send_message(
     tauri::async_runtime::spawn(async move {
         let state = e.app.state::<Backend>();
         let result =
-            crate::agent::runner::run(&state, &e, root.as_deref(), &model, input, &stop).await;
+            crate::agent::runner::run(&state, &e, root.as_deref(), &turn, input, &stop).await;
         let payload = match &result {
             Ok(()) => json!({"status":"ok"}),
             Err(crate::error::Error::Cancelled) => json!({"status":"cancelled"}),

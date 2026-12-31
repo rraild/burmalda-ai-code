@@ -32,14 +32,21 @@ export default function App() {
     if (!desktop) return
     const { load } = useAccounts.getState(),
       sessions = useSessions.getState()
-    const off = subscribe((e) => {
-      useChat.getState().event(e)
-      if (e.type === 'run_started' || e.type === 'run_finished')
-        void sessions.refresh().catch(notify)
-    }, load)
+    const off = subscribe(
+      (e) => {
+        useChat.getState().event(e)
+        if (e.type === 'run_started' || e.type === 'run_finished')
+          void sessions.refresh().catch(notify)
+      },
+      () => {
+        void load()
+        void useSettings.getState().catalog()
+      },
+    )
     const voice = subscribeVoice()
     void Promise.all([off, voice, load(), useSettings.getState().init()])
       .then(sessions.init)
+      .then(useSettings.getState().catalog)
       .catch(notify)
     return () => {
       void off.then((f) => f())

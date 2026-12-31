@@ -19,7 +19,8 @@ interface Sessions {
   create: () => Promise<void>
   rename: (sessionId: string, title: string) => Promise<void>
   remove: (sessionId: string) => Promise<void>
-  select: (model: string) => void
+  effort: string
+  select: (model: string, effort?: string) => void
 }
 function merge(messages: Message[]) {
   const result: Message[] = []
@@ -44,7 +45,17 @@ export const useSessions = create<Sessions>((set, get) => ({
   id: '',
   model: useSettings.getState().value.model,
   loading: false,
-  select: (model) => set({ model }),
+  effort: 'medium',
+  select(model, effort = get().effort) {
+    const sessionId = get().id
+    set((s) => ({
+      model,
+      effort,
+      sessions: s.sessions.map((row) => (row.id === sessionId ? { ...row, model, effort } : row)),
+    }))
+    if (!sessionId) return
+    void call('sessions_model', { sessionId, model, effort }).catch(notify)
+  },
   async init() {
     const workspaces = await call<Workspace[]>('workspace_list')
     set({ workspaces, model: useSettings.getState().value.model })
@@ -92,6 +103,7 @@ export const useSessions = create<Sessions>((set, get) => ({
     set({
       id,
       model: row.model,
+      effort: row.effort,
       workspace: get().workspaces.find((w) => w.id === row.workspaceId),
       loading: true,
     })
