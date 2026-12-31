@@ -52,6 +52,14 @@ impl Db {
             )?;
         }
         c.execute_batch(include_str!("db/schema.sql"))?;
+        if !c
+            .prepare("SELECT * FROM messages")?
+            .column_names()
+            .contains(&"model")
+        {
+            // Older messages have no reliable source model; leave them unlabelled.
+            c.execute_batch("ALTER TABLE messages ADD COLUMN model TEXT")?;
+        }
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

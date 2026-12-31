@@ -15,6 +15,19 @@ pub const MODELS: &[&str] = &[
     "gpt-5.5",
 ];
 
+pub fn name(id: &str) -> String {
+    let mut words = id.split('-');
+    let mut label = words.next().unwrap_or_default().to_uppercase();
+    for word in words {
+        if let Some(first) = word.chars().next() {
+            label.push(if first.is_ascii_digit() { '-' } else { ' ' });
+            label.push(first.to_ascii_uppercase());
+            label.push_str(&word[first.len_utf8()..]);
+        }
+    }
+    label
+}
+
 pub fn message(role: &str, text: &str) -> Value {
     json!({"type":"message","role":role,"content":[{"type":"input_text","text":text}]})
 }

@@ -42,6 +42,7 @@ export type Part =
   | { type: 'text' | 'reasoning' | 'error'; text: string }
   | ({ type: 'tool_call' | 'tool_result' } & Tool)
 export interface Message {
+  model?: string | null
   id: string
   role: 'user' | 'assistant'
   parts: Part[]
