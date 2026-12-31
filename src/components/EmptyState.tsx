@@ -33,7 +33,7 @@ const starters = [
 
 export function EmptyState() {
   const { workspace, pick, loading, id, create } = useSessions()
-  const { accounts, busy, login } = useAccounts()
+  const { accounts, login } = useAccounts()
   const open = useSettings((s) => s.open)
   if (loading)
     return (
@@ -79,15 +79,13 @@ export function EmptyState() {
               : 'Нет доступных аккаунтов'}
         </h1>
         <p>
-          {busy
-            ? 'Завершите вход в браузере.'
-            : !accounts.length
-              ? 'Вход откроется в браузере. После авторизации вернитесь в чат.'
-              : limited
-                ? 'Проверьте время сброса или добавьте аккаунт.'
-                : 'Включите аккаунт или повторите вход в настройках.'}
+          {!accounts.length
+            ? 'Вход откроется в браузере. После авторизации вернитесь в чат.'
+            : limited
+              ? 'Проверьте время сброса или добавьте аккаунт.'
+              : 'Включите аккаунт или повторите вход в настройках.'}
         </p>
-        {accounts.length && !busy ? (
+        {accounts.length ? (
           <button className="primary" onClick={() => open('accounts')}>
             <Users />
             Управление аккаунтами
@@ -95,7 +93,7 @@ export function EmptyState() {
         ) : (
           <button className="primary" onClick={() => login()}>
             <LogIn />
-            {busy ? 'Отменить вход' : 'Войти в ChatGPT'}
+            Войти в ChatGPT
           </button>
         )}
       </div>

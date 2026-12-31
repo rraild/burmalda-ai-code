@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, LogIn, Plus, Trash2, UserRound, LoaderCircle } from 'lucide-react'
+import { ArrowDown, ArrowUp, LogIn, Plus, Trash2, UserRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useAccounts } from '../stores/accountStore'
 import { useSettings } from '../stores/settingsStore'
@@ -26,7 +26,7 @@ function status(a: Account, time: number) {
   return `Сброс лимита через ${left}`
 }
 export function AccountPill() {
-  const { accounts, busy, login } = useAccounts(),
+  const { accounts, login } = useAccounts(),
     open = useSettings((s) => s.open),
     time = useTime()
   const active = accounts.find((a) => a.enabled && a.status === 'ok'),
@@ -38,9 +38,7 @@ export function AccountPill() {
       onClick={() => (accounts.length ? open('accounts') : login())}
     >
       {accounts.length ? <span className={'dot ' + (active ? 'online' : '')} /> : <UserRound />}
-      <span className="truncate">
-        {active?.email ?? (accounts.length ? 'Аккаунты' : busy ? 'Отменить вход' : 'Войти')}
-      </span>
+      <span className="truncate">{active?.email ?? (accounts.length ? 'Аккаунты' : 'Войти')}</span>
       {limited.length > 0 && <span className="warm">+{limited.length} в лимите</span>}
     </button>
   )
@@ -123,20 +121,10 @@ export function AccountsTab() {
           )}
         </div>
       ))}
-      <button className="primary mt-5" onClick={() => login()}>
-        {busy ? (
-          <>
-            <LoaderCircle className="animate-spin" />
-            Отменить вход
-          </>
-        ) : (
-          <>
-            <Plus />
-            Добавить аккаунт
-          </>
-        )}
+      <button disabled={busy} className="primary mt-5" onClick={() => login()}>
+        <Plus />
+        Добавить аккаунт
       </button>
-      {busy && <p>Завершите вход в открывшемся окне браузера.</p>}
     </>
   )
 }

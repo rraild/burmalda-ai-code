@@ -107,20 +107,38 @@ fn callback_router(state: String, tx: mpsc::Sender<Option<String>>) -> Router {
     }))
 }
 
+// The URL and PKCE state never cross the webview boundary.
+#[derive(Clone, Default)]
+pub struct Pending {
+    pub cancel: CancellationToken,
+    url: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
+}
+impl Pending {
+    pub async fn open(&self, app: &tauri::AppHandle) -> Result<()> {
+        let guard = self.url.lock().await;
+        let url = guard
+            .as_ref()
+            .filter(|_| !self.cancel.is_cancelled())
+            .ok_or_else(|| err("Окно входа уже закрыто или ещё не готово"))?;
+        app.opener()
+            .open_url(url.clone(), None::<&str>)
+            .map_err(|_| err("Не удалось открыть браузер"))
+    }
+}
 pub async fn login(
     app: &tauri::AppHandle,
     client: &Client,
-    cancel: CancellationToken,
+    pending: &Pending,
 ) -> Result<Credentials> {
+    let cancel = &pending.cancel;
     let (listener, redirect) = bind_callback(1455, 1457).await?;
     let verifier = random::<64>();
     let state = random::<32>();
     let url = authorize_url(&state, &verifier, &redirect);
     let (tx, mut rx) = mpsc::channel(1);
     let router = callback_router(state, tx);
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|_| err("Не удалось открыть браузер"))?;
+    *pending.url.lock().await = Some(url);
+    pending.open(app).await?;
     let stop = CancellationToken::new();
     let server =
         axum::serve(listener, router).with_graceful_shutdown(stop.clone().cancelled_owned());
@@ -135,6 +153,7 @@ pub async fn login(
             Err(_) => Err(err("Пять минут истекли. Запустите вход заново.")),
         }
     };
+    pending.url.lock().await.take();
     stop.cancel();
     let abort = task.abort_handle();
     if timeout(Duration::from_secs(1), task).await.is_err() {

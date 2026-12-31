@@ -16,24 +16,32 @@ pub fn accounts_list(state: State<Backend>) -> Result<Vec<Account>> {
 }
 
 #[tauri::command]
-pub async fn accounts_add_oauth(app: AppHandle, state: State<'_, Backend>) -> Result<()> {
+pub async fn accounts_add_oauth(app: AppHandle, state: State<'_, Backend>) -> Result<String> {
     sign_in(app, &state, None).await
 }
 #[tauri::command]
-pub async fn accounts_relogin(app: AppHandle, state: State<'_, Backend>, id: String) -> Result<()> {
+pub async fn accounts_relogin(
+    app: AppHandle,
+    state: State<'_, Backend>,
+    id: String,
+) -> Result<String> {
     sign_in(app, &state, Some(id)).await
 }
-async fn sign_in(app: AppHandle, state: &Backend, id: Option<String>) -> Result<()> {
-    let cancel = CancellationToken::new();
+async fn sign_in(app: AppHandle, state: &Backend, id: Option<String>) -> Result<String> {
+    let pending = oauth::Pending::default();
     {
         let mut active = state.login.lock().await;
         if active.is_some() {
             return Err(err("Вход уже выполняется"));
         }
-        *active = Some(cancel.clone());
+        *active = Some(pending.clone());
     }
-    let result = oauth::login(&app, &state.client, cancel).await;
-    state.login.lock().await.take();
+    let result = oauth::login(&app, &state.client, &pending).await;
+    let mut active = state.login.lock().await;
+    active.take();
+    if pending.cancel.is_cancelled() {
+        return Err(crate::error::Error::Cancelled);
+    }
     let grant = result?;
     if let Some(id) = id {
         state.db.update_grant(&id, &grant, None)?;
@@ -41,7 +49,17 @@ async fn sign_in(app: AppHandle, state: &Backend, id: Option<String>) -> Result<
         state.db.save_login(&grant)?;
     }
     let _ = app.emit("accounts-changed", ());
-    Ok(())
+    Ok(grant.email)
+}
+#[tauri::command]
+pub async fn reopen_oauth(app: AppHandle, state: State<'_, Backend>) -> Result<()> {
+    let pending = state
+        .login
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| err("Вход завершён"))?;
+    pending.open(&app).await
 }
 #[tauri::command]
 pub fn accounts_remove(app: AppHandle, state: State<Backend>, id: String) -> Result<()> {
@@ -80,7 +98,7 @@ pub fn accounts_set_enabled(
 #[tauri::command]
 pub async fn cancel_oauth(state: State<'_, Backend>) -> Result<()> {
     if let Some(c) = state.login.lock().await.as_ref() {
-        c.cancel()
+        c.cancel.cancel()
     }
     Ok(())
 }
