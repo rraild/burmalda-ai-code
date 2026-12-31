@@ -1,0 +1,39 @@
+name: Windows upgrade test
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Earlier published tag
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download and validate the original setup package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_TAG: ${{ inputs.from }}
+        run: |
+          if ($env:FROM_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected vX.Y.Z' }
+          $old = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:FROM_TAG" | ConvertFrom-Json
+          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
+          if (!$latest.tag_name -or $old.draft -or $old.prerelease -or [version]$old.tag_name.Substring(1) -ge [version]$latest.tag_name.Substring(1)) { throw 'Expected two stable releases' }
+          $asset = $old.assets | Where-Object name -like '*-setup.exe'
+          gh release download $env:FROM_TAG --pattern '*-setup.exe' --output previous.exe
+          if ($LASTEXITCODE -or $asset.digest -ne "sha256:$((Get-FileHash previous.exe).Hash)") { throw 'Unexpected package' }
+          "EXPECTED_VERSION=$($latest.tag_name.Substring(1))" >> $env:GITHUB_ENV
+          "FROM_VERSION=$($old.tag_name.Substring(1))" >> $env:GITHUB_ENV
+      - name: Exercise WebView2, NSIS installation and restart
+        shell: powershell
+        run: |
+          & ([scriptblock]::Create((Get-Content .github/scripts/upgrade.ps1 -Raw -Encoding UTF8)))

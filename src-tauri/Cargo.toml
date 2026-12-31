@@ -47,6 +47,9 @@ rubato = "0.16"
 flate2 = "1"
 tempfile = "3"
 
+[dev-dependencies]
+minisign-verify = "0.3.2"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
