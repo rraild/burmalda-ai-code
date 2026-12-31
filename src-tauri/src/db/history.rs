@@ -43,7 +43,16 @@ pub struct Message {
     role: String,
     model: Option<String>,
     created_at: i64,
+    status: String,
     parts: Vec<Value>,
+}
+
+// A user message waiting for its turn. Parts are kept as stored so the same
+// builder can be reused for text and attachments.
+pub struct Queued {
+    pub id: String,
+    pub model: Option<String>,
+    pub parts: Vec<Value>,
 }
 
 fn workspace_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -217,9 +226,24 @@ impl Db {
         parts: &[Value],
         model: &str,
     ) -> Result<String> {
-        let mut db = self.conn()?;
-        let tx = db.transaction()?;
         let key = id();
+        self.append_message(&key, session, role, parts, model, "sent")?;
+        Ok(key)
+    }
+    pub fn append_message(
+        &self,
+        key: &str,
+        session: &str,
+        role: &str,
+        parts: &[Value],
+        model: &str,
+        status: &str,
+    ) -> Result<String> {
+        if key.is_empty() || key.len() > 64 || !matches!(status, "queued" | "sent") {
+            return Err(err("Некорректное сообщение"));
+        }
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq),-1)+1 FROM messages WHERE session_id=?",
             [session],
@@ -245,15 +269,8 @@ impl Db {
             params![now(), session],
         )?;
         tx.execute(
-            "INSERT INTO messages(id,session_id,role,seq,created_at,model) VALUES(?,?,?,?,?,?)",
-            params![
-                key,
-                session,
-                role,
-                seq,
-                now(),
-                (role == "assistant").then_some(model)
-            ],
+            "INSERT INTO messages(id,session_id,role,seq,created_at,model,status) VALUES(?,?,?,?,?,?,?)",
+            params![key, session, role, seq, now(), model, status],
         )?;
         for (idx, v) in parts.iter().enumerate() {
             tx.execute(
@@ -262,7 +279,85 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(key)
+        Ok(key.to_owned())
+    }
+    // Queued messages keep their creation order. On sending, the message moves
+    // to the end of the conversation so the answer to the previous turn stays above.
+    pub fn mark_sent(&self, session: &str, message: &str) -> Result<bool> {
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq),-1)+1 FROM messages WHERE session_id=?",
+            [session],
+            |r| r.get(0),
+        )?;
+        let changed = tx.execute(
+            "UPDATE messages SET status='sent',seq=? WHERE id=? AND session_id=? AND status='queued'",
+            params![seq, message, session],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "UPDATE sessions SET updated_at=? WHERE id=?",
+                params![now(), session],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+    pub fn queued(&self, session: &str) -> Result<Vec<Queued>> {
+        let db = self.conn()?;
+        let mut q = db.prepare(
+            "SELECT m.id,m.model,p.data FROM messages m JOIN parts p ON p.message_id=m.id
+             WHERE m.session_id=? AND m.status='queued' ORDER BY m.seq,p.seq",
+        )?;
+        let mut rows = q.query([session])?;
+        let mut list: Vec<Queued> = Vec::new();
+        while let Some(r) = rows.next()? {
+            let id: String = r.get(0)?;
+            if list.last().is_none_or(|m| m.id != id) {
+                list.push(Queued {
+                    model: r.get(1)?,
+                    id,
+                    parts: vec![],
+                });
+            }
+            list.last_mut()
+                .unwrap()
+                .parts
+                .push(serde_json::from_str(&r.get::<_, String>(2)?)?);
+        }
+        Ok(list)
+    }
+    pub fn delete_queued(&self, session: &str, message: &str) -> Result<bool> {
+        Ok(self.conn()?.execute(
+            "DELETE FROM messages WHERE id=? AND session_id=? AND status='queued'",
+            params![message, session],
+        )? == 1)
+    }
+    pub fn edit_queued(&self, session: &str, message: &str, text: &str) -> Result<bool> {
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let part: Option<(String, String)> = tx
+            .query_row(
+                "SELECT p.id,p.data FROM parts p JOIN messages m ON m.id=p.message_id
+                 WHERE m.id=? AND m.session_id=? AND m.status='queued' AND p.type='text'
+                 ORDER BY p.seq LIMIT 1",
+                params![message, session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((part_id, data)) = part else {
+            return Ok(false);
+        };
+        let mut value: Value =
+            serde_json::from_str(&data).unwrap_or_else(|_| json!({"type":"text"}));
+        value["text"] = json!(text);
+        tx.execute(
+            "UPDATE parts SET data=? WHERE id=?",
+            params![value.to_string(), part_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
     pub fn result(&self, message: &str, index: usize, part: &Value) -> Result<()> {
         self.conn()?.execute(
@@ -273,7 +368,7 @@ impl Db {
     }
     fn read(&self, session: &str, raw: bool) -> Result<Vec<Message>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data,m.model FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') ORDER BY m.seq,p.seq")?;
+        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data,m.model,m.status FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') ORDER BY m.seq,p.seq")?;
         let mut rows = q.query(params![session, raw])?;
         let mut messages: Vec<Message> = Vec::new();
         while let Some(r) = rows.next()? {
@@ -284,6 +379,7 @@ impl Db {
                     role: r.get(1)?,
                     created_at: r.get(2)?,
                     model: r.get(4)?,
+                    status: r.get(5)?,
                     parts: vec![],
                 })
             }
@@ -298,14 +394,15 @@ impl Db {
     pub fn messages(&self, session: &str) -> Result<Vec<Message>> {
         self.read(session, false)
     }
+    // Queued messages are not part of the model context until they are sent.
     pub fn input(&self, session: &str) -> Result<Vec<Value>> {
         let mut items = vec![];
         for m in self.read(session, true)? {
+            if m.status == "queued" {
+                continue;
+            }
             if m.role == "user" {
-                items.push(types::message(
-                    "user",
-                    m.parts[0]["text"].as_str().unwrap_or_default(),
-                ))
+                items.push(types::user_input(&m.parts))
             } else {
                 runner::replay(&mut items, &m.parts)
             }
@@ -401,6 +498,103 @@ mod tests {
         assert_eq!(db.root(&id).unwrap(), (canonical, true));
     }
     #[test]
+    fn migrates_old_messages_to_sent() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(&include_str!("schema.sql").replace(
+            "  status TEXT NOT NULL DEFAULT 'sent' CHECK(status IN ('queued','sent')),\n",
+            "",
+        ))
+        .unwrap();
+        c.execute_batch("INSERT INTO workspaces(id,name,path,created_at) VALUES('w','folder','.',1);
+            INSERT INTO sessions(id,workspace_id,title,model,created_at,updated_at) VALUES('s','w','test','gpt-5.5',1,1);
+            INSERT INTO messages(id,session_id,role,seq,created_at) VALUES('m','s','user',0,1);
+            INSERT INTO parts VALUES('p','m',0,'text','{\"type\":\"text\",\"text\":\"old\"}');").unwrap();
+        let db = Db::new(c).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        db.ensure_default_workspace(&d.path().join("def")).unwrap();
+        let messages = db.messages("s").unwrap();
+        assert_eq!(messages[0].status, "sent");
+        assert_eq!(db.input("s").unwrap().len(), 1);
+        let id = db.create(None).unwrap();
+        db.append_message(
+            "m2",
+            &id,
+            "user",
+            &[json!({"type":"text","text":"q"})],
+            "gpt-5.5",
+            "queued",
+        )
+        .unwrap();
+        assert_eq!(db.queued(&id).unwrap().len(), 1);
+    }
+    #[test]
+    fn queue_is_ordered_and_kept_out_of_context_until_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let (w, _) = db.ensure_default_workspace(&d.path().join("def")).unwrap();
+        let s = db.create(Some(&w)).unwrap();
+        db.append_message(
+            "u1",
+            &s,
+            "user",
+            &[json!({"type":"text","text":"first"})],
+            "gpt-5.5",
+            "sent",
+        )
+        .unwrap();
+        let raw = json!({"type":"raw_output","items":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}]});
+        db.append_message("a1", &s, "assistant", &[raw], "gpt-5.5", "sent")
+            .unwrap();
+        db.append_message(
+            "q1",
+            &s,
+            "user",
+            &[json!({"type":"text","text":"second"})],
+            "gpt-5.5",
+            "queued",
+        )
+        .unwrap();
+        db.append_message(
+            "q2",
+            &s,
+            "user",
+            &[json!({"type":"text","text":"third"})],
+            "gpt-4.9-test",
+            "queued",
+        )
+        .unwrap();
+        let queued = db.queued(&s).unwrap();
+        assert_eq!(
+            queued.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            ["q1", "q2"]
+        );
+        let context = serde_json::to_string(&db.input(&s).unwrap()).unwrap();
+        assert!(context.contains("first"));
+        assert!(context.contains("reply"));
+        assert!(!context.contains("second"));
+        assert!(!context.contains("third"));
+        // messages() hides raw-only assistant turns that have no visible parts.
+        let all = db.messages(&s).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1].status, "queued");
+        assert_eq!(all[1].model.as_deref(), Some("gpt-5.5"));
+        assert!(db.edit_queued(&s, "q1", "second edited").unwrap());
+        assert!(!db.edit_queued(&s, "a1", "nope").unwrap());
+        assert_eq!(db.queued(&s).unwrap()[0].parts[0]["text"], "second edited");
+        // Sending moves the message to the end so the earlier answer stays above.
+        assert!(db.mark_sent(&s, "q1").unwrap());
+        assert!(!db.mark_sent(&s, "q1").unwrap());
+        let order: Vec<String> = db.messages(&s).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(order, ["u1", "q2", "q1"]);
+        let context = serde_json::to_string(&db.input(&s).unwrap()).unwrap();
+        assert!(context.contains("second edited"));
+        assert!(!context.contains("third"));
+        assert!(db.delete_queued(&s, "q2").unwrap());
+        assert!(!db.delete_queued(&s, "q2").unwrap());
+        assert!(db.queued(&s).unwrap().is_empty());
+        assert!(!db.mark_sent(&s, "a1").unwrap());
+    }
+    #[test]
     fn replay_after_restart() {
         let d = tempfile::tempdir().unwrap();
         let open =
@@ -433,7 +627,8 @@ mod tests {
         let input = db.input(&s).unwrap();
         assert_eq!(input[1], raw);
         let messages = db.messages(&s).unwrap();
-        assert!(messages[0].model.is_none());
+        assert_eq!(messages[0].model.as_deref(), Some(types::MODELS[0]));
+        assert_eq!(messages[0].status, "sent");
         assert_eq!(messages[1].model.as_deref(), Some(types::MODELS[0]));
         assert_eq!(input[3]["call_id"], "k");
         assert_eq!(input[3]["output"], "данные");
