@@ -52,6 +52,9 @@ export interface Session {
   workspaceId: string
   updatedAt: number
 }
+export interface SessionSearchResult extends Session {
+  snippet: string | null
+}
 export interface Settings {
   effort: string
   theme: 'dark' | 'light' | 'system'
@@ -192,10 +195,12 @@ export interface AgentEvent extends Partial<Tool> {
     | 'question'
     | 'todo_update'
     | 'context'
+    | 'session_title'
   sessionId: string
   runId: string
   messageId?: string
   model?: string
+  title?: string
   delta?: string
   chunk?: string
   error?: string

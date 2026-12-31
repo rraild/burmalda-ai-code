@@ -1,5 +1,13 @@
 import { create } from 'zustand'
-import type { Message, Part, Session, Todo, UndoInfo, Workspace } from '../lib/types'
+import type {
+  Message,
+  Part,
+  Session,
+  SessionSearchResult,
+  Todo,
+  UndoInfo,
+  Workspace,
+} from '../lib/types'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
 import { notify, useChat } from './chatStore'
@@ -12,6 +20,10 @@ interface Sessions {
   id: string
   model: string
   loading: boolean
+  query: string
+  results: SessionSearchResult[]
+  searching: boolean
+  searchError: string
   init: () => Promise<void>
   pick: () => Promise<void>
   project: (w: Workspace, target?: string) => Promise<void>
@@ -20,6 +32,10 @@ interface Sessions {
   create: () => Promise<void>
   rename: (sessionId: string, title: string) => Promise<void>
   remove: (sessionId: string) => Promise<void>
+  fork: (sessionId: string, messageId?: string) => Promise<void>
+  setQuery: (query: string) => void
+  search: (query: string) => Promise<void>
+  setTitle: (sessionId: string, title: string) => void
   effort: string
   select: (model: string, effort?: string) => void
 }
@@ -73,6 +89,10 @@ export const useSessions = create<Sessions>((set, get) => ({
   id: '',
   model: useSettings.getState().value.model,
   loading: false,
+  query: '',
+  results: [],
+  searching: false,
+  searchError: '',
   effort: 'medium',
   select(model, effort = get().effort) {
     const sessionId = get().id
@@ -181,6 +201,7 @@ export const useSessions = create<Sessions>((set, get) => ({
     try {
       await call('sessions_rename', { sessionId, title })
       await get().refresh()
+      if (get().query.trim()) void get().search(get().query)
     } catch (e) {
       notify(e)
     }
@@ -201,6 +222,7 @@ export const useSessions = create<Sessions>((set, get) => ({
         return { chats }
       })
       await get().refresh()
+      if (get().query.trim()) void get().search(get().query)
       if (sessionId === get().id) {
         const first = get().sessions[0]
         if (first) await get().activate(first.id)
@@ -209,5 +231,53 @@ export const useSessions = create<Sessions>((set, get) => ({
     } catch (e) {
       notify(e)
     }
+  },
+  async fork(sessionId, messageId) {
+    try {
+      const id = await call<string>('sessions_fork', {
+        sessionId,
+        messageId: messageId ?? null,
+      })
+      set({ query: '', results: [], searching: false, searchError: '' })
+      await get().refresh()
+      await get().activate(id)
+    } catch (e) {
+      notify(e)
+    }
+  },
+  setQuery(query) {
+    set({
+      query,
+      results: [],
+      searching: query.trim() !== '',
+      searchError: '',
+    })
+  },
+  async search(query) {
+    const needle = query.trim()
+    if (!needle) {
+      set({ results: [], searching: false, searchError: '' })
+      return
+    }
+    set({ searching: true, searchError: '' })
+    try {
+      const results = await call<SessionSearchResult[]>('sessions_search', { query: needle })
+      if (get().query.trim() !== needle) return
+      set({ results, searching: false, searchError: '' })
+    } catch (e) {
+      if (get().query.trim() !== needle) return
+      set({
+        results: [],
+        searching: false,
+        searchError: e instanceof Error ? e.message : String(e),
+      })
+    }
+  },
+  setTitle(sessionId, title) {
+    if (!title) return
+    set((s) => ({
+      sessions: s.sessions.map((row) => (row.id === sessionId ? { ...row, title } : row)),
+      results: s.results.map((row) => (row.id === sessionId ? { ...row, title } : row)),
+    }))
   },
 }))

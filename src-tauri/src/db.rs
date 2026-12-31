@@ -106,6 +106,26 @@ impl Db {
             c.execute_batch("ALTER TABLE sessions ADD COLUMN access TEXT NOT NULL DEFAULT 'ask' CHECK(access IN ('ask','auto','full'))")?;
         }
         if !c
+            .prepare("SELECT * FROM sessions")?
+            .column_names()
+            .contains(&"title_locked")
+        {
+            c.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        if !c
+            .prepare("SELECT * FROM sessions")?
+            .column_names()
+            .contains(&"title_ready")
+        {
+            // Existing chats keep their historical titles; only chats created
+            // after this migration get a model-generated title.
+            c.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN title_ready INTEGER NOT NULL DEFAULT 0; UPDATE sessions SET title_ready=1",
+            )?;
+        }
+        if !c
             .prepare("SELECT * FROM workspaces")?
             .column_names()
             .contains(&"is_default")

@@ -330,6 +330,34 @@ impl Store {
         }
     }
 
+    // Copies an existing attachment file under a fresh id. Forked chats own
+    // their files independently, so deleting one chat never breaks the other.
+    pub fn copy_file(&self, source_file: &str, new_id: &str, media_type: &str) -> Result<String> {
+        let source = Path::new(source_file);
+        ensure!(
+            source.file_name() == Some(source.as_os_str()),
+            "Некорректное имя файла вложения"
+        );
+        let (Some(stem), Some(ext)) = (
+            source.file_stem().and_then(|s| s.to_str()),
+            source.extension().and_then(|s| s.to_str()),
+        ) else {
+            bail!("Некорректное имя файла вложения");
+        };
+        ensure!(
+            Uuid::parse_str(stem).is_ok() && self::media_type(ext).is_some(),
+            "Некорректное имя файла вложения"
+        );
+        let ext =
+            extension(media_type).ok_or_else(|| anyhow!("Неподдерживаемый формат изображения"))?;
+        let bytes =
+            fs::read(self.dir.join(source_file)).context("Не удалось прочитать вложение")?;
+        fs::create_dir_all(&self.dir).context("Не удалось создать папку вложений")?;
+        let target = self.path(new_id, ext)?;
+        fs::write(&target, bytes).context("Не удалось сохранить изображение")?;
+        Ok(format!("{new_id}.{ext}"))
+    }
+
     // Removes files that are not referenced by any message. Pending uploads only
     // exist during one app session, so anything unreferenced at startup is orphaned.
     pub fn cleanup(&self, referenced: &HashSet<String>) {

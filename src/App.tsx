@@ -51,6 +51,11 @@ export default function App() {
         useChat.getState().event(e)
         if (e.type === 'run_started' || e.type === 'run_finished')
           void sessions.refresh().catch(notify)
+        if (e.type === 'session_title' && e.title) {
+          const current = useSessions.getState()
+          current.setTitle(e.sessionId, e.title)
+          if (current.query.trim()) void current.search(current.query)
+        }
       },
       () => {
         void load()
@@ -90,13 +95,18 @@ export default function App() {
         run = useChat.getState().chats[sessions.id]?.run,
         prefs = useSettings.getState()
       if (e.key === 'Escape') {
+        // The session search field clears its own query (or blurs) on Escape;
+        // that key press must not also stop the running reply.
+        if (e.target instanceof Element && e.target.closest('.session-search')) return
         if (prefs.tab || cancelVoice()) return
         else if (run) void cancel(run)
       }
       if (e.ctrlKey && !e.altKey && !e.shiftKey && !prefs.tab) {
         const code =
           e.code ||
-          ({ n: 'KeyN', o: 'KeyO', ',': 'Comma' } as Record<string, string>)[e.key.toLowerCase()]
+          ({ n: 'KeyN', o: 'KeyO', k: 'KeyK', ',': 'Comma' } as Record<string, string>)[
+            e.key.toLowerCase()
+          ]
         if (code === 'KeyN') {
           e.preventDefault()
           if (!e.repeat) void sessions.create()
@@ -104,6 +114,18 @@ export default function App() {
         if (code === 'KeyO') {
           e.preventDefault()
           if (!e.repeat) void sessions.pick()
+        }
+        if (code === 'KeyK') {
+          e.preventDefault()
+          if (e.repeat) return
+          toggle(true)
+          // The sidebar may mount in this update, so focus the field after the
+          // commit instead of synchronously.
+          setTimeout(() => {
+            const input = document.querySelector<HTMLInputElement>('.session-search input')
+            input?.focus()
+            input?.select()
+          })
         }
         if (code === 'Comma') {
           e.preventDefault()
