@@ -32,7 +32,10 @@ pub async fn run(
     mut input: Vec<Value>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    input.insert(0, types::message("developer", &prompt::instructions(root)));
+    input.insert(
+        0,
+        types::message("developer", &prompt::instructions(root, model)),
+    );
     let schemas = tools::schemas();
     let mut turn = crate::llm::codex::TurnState::default();
     for _ in 0..50 {

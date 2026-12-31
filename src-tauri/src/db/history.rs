@@ -39,6 +39,7 @@ impl Default for Settings {
 pub struct Message {
     id: String,
     role: String,
+    model: Option<String>,
     created_at: i64,
     parts: Vec<Value>,
 }
@@ -147,8 +148,15 @@ impl Db {
             params![now(), model, session],
         )?;
         tx.execute(
-            "INSERT INTO messages VALUES(?,?,?,?,?)",
-            params![key, session, role, seq, now()],
+            "INSERT INTO messages(id,session_id,role,seq,created_at,model) VALUES(?,?,?,?,?,?)",
+            params![
+                key,
+                session,
+                role,
+                seq,
+                now(),
+                (role == "assistant").then_some(model)
+            ],
         )?;
         for (idx, v) in parts.iter().enumerate() {
             tx.execute(
@@ -168,7 +176,7 @@ impl Db {
     }
     fn read(&self, session: &str, raw: bool) -> Result<Vec<Message>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') ORDER BY m.seq,p.seq")?;
+        let mut q=db.prepare("SELECT m.id,m.role,m.created_at,p.data,m.model FROM messages m JOIN parts p ON p.message_id=m.id WHERE m.session_id=? AND (? OR p.type!='raw_output') ORDER BY m.seq,p.seq")?;
         let mut rows = q.query(params![session, raw])?;
         let mut messages: Vec<Message> = Vec::new();
         while let Some(r) = rows.next()? {
@@ -178,6 +186,7 @@ impl Db {
                     id,
                     role: r.get(1)?,
                     created_at: r.get(2)?,
+                    model: r.get(4)?,
                     parts: vec![],
                 })
             }
@@ -243,6 +252,9 @@ mod tests {
         let db = open();
         let input = db.input(&s).unwrap();
         assert_eq!(input[1], raw);
+        let messages = db.messages(&s).unwrap();
+        assert!(messages[0].model.is_none());
+        assert_eq!(messages[1].model.as_deref(), Some(types::MODELS[0]));
         assert_eq!(input[3]["call_id"], "k");
         assert_eq!(input[3]["output"], "данные");
         assert_eq!(db.settings().unwrap().voice_language, "uk");
