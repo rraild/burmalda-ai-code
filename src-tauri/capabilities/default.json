@@ -1,6 +1,10 @@
 {
   "identifier": "main-window",
-  "description": "Получение событий от агента",
+  "description": "События агента, подписанные обновления и перезапуск главного окна",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "core:app:allow-version", "core:resources:allow-close",
+    "updater:default", "process:default"
+  ]
 }
