@@ -204,6 +204,41 @@ mod tests {
         .unwrap();
         assert!(o.error && o.output.contains("отменена"), "{}", o.output);
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn login_shell_cancel_stops_background_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("Тест с пробелами");
+        std::fs::create_dir(&cwd).unwrap();
+        if Path::new("/bin/bash").exists() {
+            let result = run(
+                "shopt -q login_shell && pwd",
+                STARTUP_TIMEOUT,
+                &cwd,
+                &[],
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+            assert!(!result.error && result.output.contains("Тест с пробелами"));
+        }
+        let stop = CancellationToken::new();
+        // Cancel only after the background process has actually started.
+        let line = "(echo ready; sleep 1; touch survived) & wait";
+        let mut output = String::new();
+        let result = run(line, STARTUP_TIMEOUT, &cwd, &[], &stop, |s| {
+            output.push_str(s);
+            if output.contains("ready") {
+                stop.cancel();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(result.error && result.output.contains("отменена"));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!cwd.join("survived").exists());
+    }
     #[cfg(windows)]
     #[tokio::test]
     async fn stop_terminates_nested_powershell() {

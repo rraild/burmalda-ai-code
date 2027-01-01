@@ -1637,6 +1637,34 @@ mod tests {
         assert_eq!(safe_key("../../bad"), "bad");
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires a local Chrome-compatible browser; exercised in arm64 CI"]
+    async fn macos_cdp_lifecycle() {
+        let executable = find_browser_executable().expect("no browser found");
+        if let Some(path) = std::env::var_os("BURMALDA_BROWSER") {
+            assert_eq!(executable, PathBuf::from(path));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(dir.path().join("Тест CDP"));
+        let browser = manager
+            .open(
+                "smoke",
+                false,
+                Access::Auto,
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let version = browser.cdp.browser("Browser.getVersion", json!({})).await;
+        manager.close("smoke").await;
+        assert!(version.unwrap()["product"].is_string());
+        assert!(browser.is_closed() && browser.child.lock().await.is_none());
+        assert!(!browser.profile.exists());
+        assert!(manager.get("smoke").await.is_err());
+    }
+
     #[tokio::test]
     #[ignore]
     async fn real_browser_tools_work() {

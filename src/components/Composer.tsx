@@ -410,11 +410,12 @@ export function Composer({
       const r = el.getBoundingClientRect()
       const gap = 8
       const margin = 8
-      const roomAbove = Math.max(0, r.top - gap - margin)
+      const titlebar = document.querySelector('.titlebar.macos')?.getBoundingClientRect().bottom ?? 0
+      const roomAbove = Math.max(0, r.top - gap - margin - titlebar)
       const roomBelow = Math.max(0, innerHeight - r.bottom - gap - margin)
       const above = roomAbove >= 180 || roomAbove >= roomBelow
       const preferred = Math.min(320, Math.round(innerHeight * 0.44))
-      const maxHeight = Math.max(120, Math.min(preferred, above ? roomAbove : roomBelow))
+      const maxHeight = Math.max(titlebar ? 0 : 120, Math.min(preferred, above ? roomAbove : roomBelow))
       const width = Math.min(r.width, innerWidth - margin * 2)
       const left = Math.max(margin, Math.min(r.left, innerWidth - margin - width))
       const next = above

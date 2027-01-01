@@ -98,6 +98,13 @@ jobs:
           cargo check --locked --workspace --all-targets
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace --all-targets
+      - name: Launch headless Chrome over CDP and verify profile cleanup
+        working-directory: src-tauri
+        env:
+          BURMALDA_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          test -x "$BURMALDA_BROWSER"
+          cargo test --locked -p burmalda-core --lib browser::tests::macos_cdp_lifecycle -- --ignored --exact
       - name: Build and smoke-test the CLI
         working-directory: src-tauri
         run: |

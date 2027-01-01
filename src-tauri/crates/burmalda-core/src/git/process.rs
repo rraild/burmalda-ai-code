@@ -174,6 +174,32 @@ pub async fn apply(root: &Path, args: &[&str], seconds: u64, action: &str) -> Re
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn git_timeout_terminates_alias_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    apply(root, &["init"], CHANGE, "создать репозиторий")
+        .await
+        .unwrap();
+    let alias = "alias.burmalda-wait=!(touch started; sleep 2; touch survived) & wait";
+    let result = run(
+        root,
+        &["-c", alias, "burmalda-wait"],
+        1,
+        512,
+        "запустить alias",
+    )
+    .await;
+    let Err(error) = result else {
+        panic!("Git did not time out")
+    };
+    assert!(error.to_string().contains("не ответил"));
+    assert!(root.join("started").exists());
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert!(!root.join("survived").exists());
+}
+
 #[test]
 fn strips_controls_and_url_credentials() {
     let msg = clean("\x1b[31mОшибка\x1b[0m\nhttps://alice:p%40ss@host/repo\0");
