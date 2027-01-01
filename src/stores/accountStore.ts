@@ -11,6 +11,8 @@ let autoLimitsAt = 0
 interface Accounts {
   auth?: { id?: string; phase: 'waiting' | 'success' | 'error' | 'cancelling'; text?: string }
   close: () => void
+  oauthReady: (opened: boolean) => void
+  copyLink: () => Promise<void>
   reopen: () => Promise<void>
   accounts: Account[]
   busy: boolean
@@ -66,6 +68,24 @@ export const useAccounts = create<Accounts>((set, get) => ({
     void call('cancel_oauth').catch((e) => {
       if (get().auth?.phase === 'cancelling') set({ auth: { ...auth, text: String(e) } })
     })
+  },
+  oauthReady(opened) {
+    const auth = get().auth
+    if (!opened && auth?.phase === 'waiting') {
+      set({ auth: { ...auth, text: 'Браузер не открылся. Скопируйте ссылку и откройте её на этом компьютере.' } })
+    }
+  },
+  async copyLink() {
+    const auth = get().auth
+    if (auth?.phase !== 'waiting') return
+    try {
+      await call('copy_oauth_link')
+      if (get().auth === auth) {
+        set({ auth: { ...auth, text: 'Ссылка скопирована. Откройте её в браузере на этом компьютере.' } })
+      }
+    } catch (e) {
+      if (get().auth === auth) set({ auth: { ...auth, text: String(e) } })
+    }
   },
   async reopen() {
     const auth = get().auth

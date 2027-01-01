@@ -114,17 +114,29 @@ pub struct Pending {
     url: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
 }
 impl Pending {
-    pub async fn open(&self, opener: &dyn LinkOpener) -> Result<()> {
-        let guard = self.url.lock().await;
-        let url = guard
+    async fn active_url(&self) -> Result<String> {
+        self.url
+            .lock()
+            .await
             .as_ref()
             .filter(|_| !self.cancel.is_cancelled())
-            .ok_or_else(|| err("Окно входа уже закрыто или ещё не готово"))?;
-        opener.open_url(url)
+            .cloned()
+            .ok_or_else(|| err("Окно входа уже закрыто или ещё не готово"))
+    }
+    pub async fn open(&self, opener: &dyn LinkOpener) -> Result<()> {
+        opener.open_url(&self.active_url().await?)
+    }
+    pub async fn copy(&self) -> Result<()> {
+        let url = self.active_url().await?;
+        tokio::select! {
+            _ = self.cancel.cancelled() => Err(Error::Cancelled),
+            result = super::clipboard::copy(&url) => result,
+        }
     }
 }
 pub async fn login(
     opener: &dyn LinkOpener,
+    events: &dyn crate::EventSink,
     client: &Client,
     pending: &Pending,
 ) -> Result<Credentials> {
@@ -136,7 +148,9 @@ pub async fn login(
     let (tx, mut rx) = mpsc::channel(1);
     let router = callback_router(state, tx);
     *pending.url.lock().await = Some(url);
-    pending.open(opener).await?;
+    // Keep the callback alive for manual login even if the browser failed.
+    let opened = pending.open(opener).await.is_ok();
+    events.emit("oauth-ready", json!(opened));
     let stop = CancellationToken::new();
     let server =
         axum::serve(listener, router).with_graceful_shutdown(stop.clone().cancelled_owned());
@@ -171,6 +185,53 @@ pub async fn login(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_the_live_authorization_url_can_be_reused() {
+        struct Browser;
+        impl LinkOpener for Browser {
+            fn open_url(&self, url: &str) -> Result<()> {
+                assert_eq!(url, "https://example.invalid/?a=1&b=2");
+                Ok(())
+            }
+        }
+        let login = Pending::default();
+        assert!(login.copy().await.is_err());
+        *login.url.lock().await = Some("https://example.invalid/?a=1&b=2".into());
+        login.open(&Browser).await.unwrap();
+        assert_eq!(
+            login.active_url().await.unwrap(),
+            "https://example.invalid/?a=1&b=2"
+        );
+        login.cancel.cancel();
+        assert!(login.copy().await.is_err());
+        assert!(login.open(&Browser).await.is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_login_clipboard_roundtrip() {
+        // Never overwrite a developer's clipboard, even with --include-ignored.
+        if std::env::var("BURMALDA_CLIPBOARD_TEST_RUNNER").as_deref() != Ok("github-hosted") {
+            return;
+        }
+        let url = "https://example.invalid/login?redirect_uri=http%3A%2F%2F127.0.0.1&state=test&scope=a+b";
+        let login = Pending::default();
+        *login.url.lock().await = Some(url.into());
+        login.copy().await.unwrap();
+        let check = tokio::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "if ((Get-Clipboard -Raw) -cne $env:EXPECTED_TEST_URL) { exit 1 }",
+            ])
+            .env("EXPECTED_TEST_URL", url)
+            .status()
+            .await
+            .unwrap();
+        assert!(check.success());
+    }
+
     #[test]
     fn pkce_matches_rfc7636() {
         let url = authorize_url(

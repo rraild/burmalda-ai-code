@@ -50,6 +50,7 @@ pub fn run() {
             limits_refresh,
             cancel_oauth,
             reopen_oauth,
+            copy_oauth_link,
             models,
             sessions_model,
             open_link,

@@ -34,7 +34,13 @@ async fn sign_in(state: &Engine, id: Option<String>) -> Result<String> {
         }
         *active = Some(pending.clone());
     }
-    let result = oauth::login(state.opener.as_ref(), &state.client, &pending).await;
+    let result = oauth::login(
+        state.opener.as_ref(),
+        state.events.as_ref(),
+        &state.client,
+        &pending,
+    )
+    .await;
     let mut active = state.login.lock().await;
     active.take();
     if pending.cancel.is_cancelled() {
@@ -50,14 +56,20 @@ async fn sign_in(state: &Engine, id: Option<String>) -> Result<String> {
     Ok(grant.email)
 }
 impl Engine {
-    pub async fn reopen_oauth(&self) -> Result<()> {
-        let pending = self
-            .login
+    async fn pending_login(&self) -> Result<oauth::Pending> {
+        self.login
             .lock()
             .await
             .clone()
-            .ok_or_else(|| err("Вход завершён"))?;
-        pending.open(self.opener.as_ref()).await
+            .ok_or_else(|| err("Вход завершён"))
+    }
+
+    pub async fn reopen_oauth(&self) -> Result<()> {
+        self.pending_login().await?.open(self.opener.as_ref()).await
+    }
+
+    pub async fn copy_oauth_link(&self) -> Result<()> {
+        self.pending_login().await?.copy().await
     }
 
     pub fn accounts_remove(&self, id: String) -> Result<()> {

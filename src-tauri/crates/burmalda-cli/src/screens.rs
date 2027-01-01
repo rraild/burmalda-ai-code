@@ -58,6 +58,25 @@ fn resizes_without_changing_draft_or_leaking_control_sequences() {
     assert!(draw(&mut view, &mut ui, 48, 14).contains("new"));
 }
 #[test]
+fn login_copy_hint_and_status_fit_the_minimum_screen() {
+    let mut ui = ui();
+    let mut view = View::default();
+    ui.login = Some("Вход".into());
+    ui.login_status = "Ссылка скопирована".into();
+    let screen = draw(&mut view, &mut ui, 48, 14);
+    for hint in [
+        "C — скопировать ссылку",
+        "Ссылка скопирована",
+        "Enter открыть снова",
+        "Esc отменить",
+    ] {
+        assert!(screen.contains(hint), "{screen}");
+    }
+    ui.login = None;
+    assert!(!draw(&mut view, &mut ui, 48, 14).contains("Ссылка скопирована"));
+}
+
+#[test]
 fn anchored_scroll_and_incremental_tool_output() {
     let mut ui = ui();
     let mut view = View::default();

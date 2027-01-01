@@ -71,6 +71,7 @@ export default function App() {
         void load()
       },
       () => void useMcp.getState().load(),
+      useAccounts.getState().oauthReady,
     )
     // Refresh the account quota every five minutes while the window is visible.
     const limits = setInterval(() => {

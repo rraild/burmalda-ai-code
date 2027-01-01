@@ -145,8 +145,8 @@ async fn run(args: Args) -> Result<()> {
         Some(Mode::Accounts {
             action: Some(action),
         }) => {
-            let (engine, _rx) = engine(false)?;
-            let result = accounts::run(&engine, action).await;
+            let (engine, events) = engine(false)?;
+            let result = accounts::run(&engine, action, events).await;
             engine.shutdown().await;
             result
         }
@@ -186,6 +186,31 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn copying_a_login_link_is_opt_in() {
+    let action = |args: &[&str]| {
+        let Some(Mode::Accounts {
+            action: Some(action),
+        }) = Args::try_parse_from(args).unwrap().command
+        else {
+            panic!("expected an account command")
+        };
+        action
+    };
+    assert!(matches!(
+        action(&["burmalda", "accounts", "login"]),
+        accounts::Action::Login { copy: false }
+    ));
+    assert!(matches!(
+        action(&["burmalda", "accounts", "login", "--copy"]),
+        accounts::Action::Login { copy: true }
+    ));
+    assert!(matches!(
+        action(&["burmalda", "accounts", "relogin", "demo", "--copy"]),
+        accounts::Action::Relogin { copy: true, .. }
+    ));
 }
 
 #[test]

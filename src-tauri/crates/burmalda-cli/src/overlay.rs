@@ -102,17 +102,14 @@ impl View {
                 format!("{title} · task {task}")
             };
             (Dialog::request(req, &origin), req.scroll)
-        } else if let Some(url) = &ui.login {
+        } else if let Some(message) = &ui.login {
             (
                 Dialog {
                     title: "Вход в ChatGPT".into(),
-                    notes: if url.is_empty() {
-                        "Завершите вход в системном браузере.".into()
-                    } else {
-                        format!(
-                            "Не удалось открыть браузер. Откройте ссылку вручную на этом компьютере:\n{url}"
-                        )
-                    },
+                    notes: format!(
+                        "C — скопировать ссылку на вход\n{}\n{message}",
+                        ui.login_status
+                    ),
                     hint: "Enter открыть снова · Esc отменить",
                     ..Default::default()
                 },

@@ -12,9 +12,18 @@ pub enum Action {
         json: bool,
     },
     /// Войти через браузер
-    Login,
+    Login {
+        /// Также скопировать ссылку на вход в буфер обмена
+        #[arg(long)]
+        copy: bool,
+    },
     /// Обновить вход для аккаунта
-    Relogin { account: String },
+    Relogin {
+        account: String,
+        /// Также скопировать ссылку на вход в буфер обмена
+        #[arg(long)]
+        copy: bool,
+    },
     /// Удалить после подтверждения
     Remove { account: String },
     /// Включить аккаунт
@@ -104,7 +113,7 @@ pub async fn login(e: &Engine, id: Option<String>) -> burmalda_core::Result<Stri
     }
 }
 
-pub async fn run(e: &Engine, action: Action) -> Result<()> {
+pub async fn run(e: &Engine, action: Action, mut events: crate::Events) -> Result<()> {
     use Action::*;
     let accounts = e.accounts_list()?;
     let id = |key: &str| find(&accounts, key);
@@ -126,16 +135,36 @@ pub async fn run(e: &Engine, action: Action) -> Result<()> {
                 )
             }
         }
-        Login | Relogin { .. } => {
-            let target = if let Relogin { account } = action {
+        Login { copy } | Relogin { copy, .. } => {
+            let target = if let Relogin { account, .. } = action {
                 Some(id(&account)?)
             } else {
                 None
             };
             eprintln!("Завершите вход в браузере. Ctrl+C — отменить.");
-            let result = tokio::select! {
-                result=login(e,target)=>result?,
-                _=tokio::signal::ctrl_c()=>{e.cancel_oauth().await?;bail!("Вход отменён")}
+            let copy_when_ready = async {
+                while let Some((name, _)) = events.recv().await {
+                    if name == "oauth-ready" {
+                        match e.copy_oauth_link().await {
+                            Ok(()) => eprintln!("Ссылка на вход скопирована."),
+                            Err(err) => eprintln!("{err}"),
+                        }
+                        break;
+                    }
+                }
+            };
+            let login = login(e, target);
+            tokio::pin!(login, copy_when_ready);
+            let mut copying = copy;
+            let result = loop {
+                tokio::select! {
+                    result = &mut login => break result?,
+                    _ = &mut copy_when_ready, if copying => copying = false,
+                    _ = tokio::signal::ctrl_c() => {
+                        e.cancel_oauth().await?;
+                        bail!("Вход отменён")
+                    }
+                }
             };
             println!("Вход выполнен: {result}");
         }

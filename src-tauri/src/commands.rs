@@ -30,6 +30,11 @@ pub async fn reopen_oauth(state: State<'_, Arc<Engine>>) -> Result<()> {
 }
 
 #[tauri::command]
+pub async fn copy_oauth_link(state: State<'_, Arc<Engine>>) -> Result<()> {
+    state.copy_oauth_link().await
+}
+
+#[tauri::command]
 pub fn accounts_remove(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
     state.accounts_remove(id)
 }
