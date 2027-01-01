@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { modifier } from '../lib/platform'
 import {
   SquarePen,
   MessageSquare,
@@ -209,7 +210,7 @@ export function Sidebar() {
     <aside>
       <button className="new" onClick={create}>
         <SquarePen />
-        Новый чат<kbd>Ctrl N</kbd>
+        Новый чат<kbd>{modifier} N</kbd>
       </button>
       <div className="session-search">
         <GlassInput
@@ -218,7 +219,7 @@ export function Sidebar() {
           value={query}
           onValueChange={(next) => setQuery(next)}
           start={<Search aria-hidden />}
-          end={query ? undefined : <kbd>Ctrl K</kbd>}
+          end={query ? undefined : <kbd>{modifier} K</kbd>}
           placeholder="Поиск чатов"
           aria-label="Поиск чатов"
           clearLabel="Очистить поиск"
@@ -265,7 +266,7 @@ export function Sidebar() {
         <LimitsControl />
         <button className="row" onClick={() => open('general')}>
           <Settings2 />
-          Настройки<kbd>Ctrl ,</kbd>
+          Настройки<kbd>{modifier} ,</kbd>
         </button>
       </footer>
     </aside>

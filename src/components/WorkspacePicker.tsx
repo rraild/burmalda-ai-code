@@ -1,4 +1,5 @@
 import { FolderOpen, ChevronDown, FolderPlus, Check, House } from 'lucide-react'
+import { modifier } from '../lib/platform'
 import { useSessions } from '../stores/sessionStore'
 import { useChat } from '../stores/chatStore'
 import { DEFAULT_WORKSPACE_LABEL, type Workspace } from '../lib/types'
@@ -18,10 +19,10 @@ export function WorkspacePicker() {
   const name = workspace ? label(workspace) : 'Выбрать папку'
   if (!workspaces.length)
     return (
-      <button className="picker" disabled={busy} onClick={pick} title="Выбрать папку (Ctrl+O)">
+      <button className="picker" disabled={busy} onClick={pick} title={`Выбрать папку (${modifier}+O)`}>
         <FolderOpen />
         {name}
-        <kbd>Ctrl O</kbd>
+        <kbd>{modifier} O</kbd>
       </button>
     )
   const FolderIcon = workspace?.isDefault ? House : FolderOpen
@@ -60,7 +61,7 @@ export function WorkspacePicker() {
         <GlassDropdownMenuItem onSelect={() => void pick()}>
           <FolderPlus />
           Открыть папку…
-          <kbd className="ml-auto">Ctrl O</kbd>
+          <kbd className="ml-auto">{modifier} O</kbd>
         </GlassDropdownMenuItem>
       </GlassDropdownMenuContent>
     </GlassDropdownMenu>

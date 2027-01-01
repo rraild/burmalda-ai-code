@@ -1,3 +1,4 @@
+import { modifier } from '../lib/platform'
 import {
   ArrowRight,
   LogIn,
@@ -89,7 +90,7 @@ export function EmptyState() {
         <img className="project-art" src="/project.svg" alt="" />
         <h1>Чат с кодом</h1>
         <p>
-          Вставьте код или откройте папку <kbd>Ctrl O</kbd>
+          Вставьте код или откройте папку <kbd>{modifier} O</kbd>
         </p>
       </div>
     )
@@ -101,7 +102,7 @@ export function EmptyState() {
           <h1>Папка по умолчанию</h1>
           <p>
             Burmalda AI Code · файлы и команды доступны. Чтобы работать с проектом, откройте его
-            папку <kbd>Ctrl O</kbd>
+            папку <kbd>{modifier} O</kbd>
           </p>
         </>
       ) : (

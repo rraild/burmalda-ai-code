@@ -2,6 +2,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { create } from 'zustand'
+import { macOS } from '../lib/platform'
 import { notify } from './chatStore'
 
 type Phase = 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'error'
@@ -26,6 +27,8 @@ export const useUpdates = create<Updates>((set, get) => ({
     try {
       const version = await getVersion()
       set({ version })
+      // The release feed currently contains only Windows NSIS packages.
+      if (macOS) return set({ phase: 'idle' })
       const update = await check({ timeout: 15000 })
       if (update) return set({ phase: 'available', update })
       if (!silent) notify(`Установлена последняя версия: ${version}`)

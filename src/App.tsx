@@ -3,6 +3,7 @@ import { GitPanel } from './components/GitPanel'
 import { useMcp } from './stores/mcpStore'
 import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
+import { macOS } from './lib/platform'
 import { Titlebar } from './components/Titlebar'
 import { Sidebar } from './components/Sidebar'
 import { ChatView, Header } from './components/ChatView'
@@ -109,7 +110,7 @@ export default function App() {
         if (prefs.tab || cancelVoice()) return
         else if (run) void cancel(run)
       }
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !prefs.tab) {
+      if ((macOS ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && !prefs.tab) {
         const code =
           e.code ||
           ({ n: 'KeyN', o: 'KeyO', k: 'KeyK', ',': 'Comma' } as Record<string, string>)[

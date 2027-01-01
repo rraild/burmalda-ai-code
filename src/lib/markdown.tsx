@@ -3,6 +3,7 @@ import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { call } from './ipc'
+import { modifier } from './platform'
 import { notify } from '../stores/chatStore'
 
 type Highlighter = (typeof import('highlight.js/lib/common'))['default']
@@ -48,7 +49,7 @@ const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string; lang: 
       mark(true)
       timeout.current = window.setTimeout(() => mark(false), 1700)
     } catch {
-      notify('Нет доступа к буферу обмена. Выделите код и нажмите Ctrl+C.')
+      notify(`Нет доступа к буферу обмена. Выделите код и нажмите ${modifier}+C.`)
     }
   }
   return (
