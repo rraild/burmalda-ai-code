@@ -45,7 +45,7 @@ export function AccessPicker({
   const [warning, warn] = useState(false)
   return (
     <>
-      <GlassDropdownMenu>
+      <GlassDropdownMenu tempo="quick">
         <GlassDropdownMenuTrigger
           className="access-trigger"
           aria-label={'Доступ: ' + name}

@@ -26,7 +26,7 @@ export function WorkspacePicker() {
     )
   const FolderIcon = workspace?.isDefault ? House : FolderOpen
   return (
-    <GlassDropdownMenu>
+    <GlassDropdownMenu tempo="quick">
       <GlassDropdownMenuTrigger
         className={'workspace-trigger' + (workspace?.isDefault ? ' is-default' : '')}
         aria-label={'Папка: ' + name}
