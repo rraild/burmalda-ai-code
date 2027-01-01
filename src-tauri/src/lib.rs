@@ -126,6 +126,7 @@ pub fn run() {
             sessions_delete,
             sessions_messages,
             mcp::commands::mcp_servers_list,
+            mcp::commands::mcp_import,
             mcp::commands::mcp_server_save,
             mcp::commands::mcp_server_set_enabled,
             mcp::commands::mcp_server_set_tool_enabled,

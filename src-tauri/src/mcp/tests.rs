@@ -868,3 +868,151 @@ async fn disabling_tools_is_persistent_and_invalidates_live_catalogs_without_res
         serde_json::from_value(json!({"transport":"stdio","command":"node"})).unwrap();
     assert!(old.disabled_tools.is_empty());
 }
+
+#[tokio::test]
+async fn import_converts_and_seals_values_and_preserves_existing_choices() {
+    let m = manager();
+    let mut existing = stdio();
+    existing.config.disabled_tools = vec!["echo".into()];
+    let id = m.change(|_| Ok(existing)).unwrap().input.id;
+    let url = listen(
+        Router::new()
+            .route("/", post(modern))
+            .with_state(Arc::new(Counts::default())),
+    )
+    .await;
+    let doc = json!({"mcpServers":{
+        " тест ":{"command":"replacement","type":"stdio","args":["a b"],"env":{"X":42,"F":false,"S":"private-env"}},
+        "Remote":{"url":url,"type":"sse","headers":{"Authorization":"Bearer private-content","X":18,"F":true}}
+    }});
+    let result = m.import_json(&doc.to_string()).unwrap();
+    assert_eq!(
+        (result.imported, result.updated, result.errors.len()),
+        (1, 1, 0)
+    );
+    until(|| m.catalog().schemas.len() == 1).await;
+    let loaded = m.0.db.mcp_load().unwrap();
+    assert_eq!(loaded.len(), 2);
+    let local = &loaded.iter().find(|r| r.input.id == id).unwrap().input;
+    assert!(!local.enabled);
+    assert_eq!(local.config.disabled_tools, ["echo"]);
+    assert_eq!(local.config.command, "replacement");
+    assert_eq!(local.config.args, ["a b"]);
+    for (key, value) in [("X", "42"), ("F", "false"), ("S", "private-env")] {
+        assert!(
+            local
+                .config
+                .env
+                .iter()
+                .any(|p| p.key == key && p.value == value)
+        );
+    }
+    let remote = &loaded.iter().find(|r| r.input.id != id).unwrap().input;
+    assert!(remote.enabled && remote.config.disabled_tools.is_empty());
+    assert_eq!(remote.config.transport, "http");
+    for (key, value) in [
+        ("X", "18"),
+        ("F", "true"),
+        ("Authorization", "Bearer private-content"),
+    ] {
+        assert!(
+            remote
+                .config
+                .headers
+                .iter()
+                .any(|p| p.key == key && p.value == value)
+        );
+    }
+    let leaked: i64 =
+        m.0.db
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM mcp_servers WHERE config LIKE '%private-%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(leaked, 0);
+    for kind in ["http", "streamable-http", "streamableHttp"] {
+        let doc = json!({"servers":{"ТЕСТ":{"url":url,"type":kind,"extra":"ignored"}}});
+        let result = m.import_json(&doc.to_string()).unwrap();
+        assert_eq!((result.imported, result.updated), (0, 1));
+        let state = m.0.state.lock().unwrap();
+        let same = &state.servers[&id].input;
+        assert!(!same.enabled && same.config.transport == "http" && same.config.env.is_empty());
+        assert_eq!(same.config.disabled_tools, ["echo"]);
+    }
+}
+
+#[tokio::test]
+async fn import_isolates_bad_entries_and_keeps_first_duplicate_in_file_order() {
+    let m = manager();
+    let mut existing = stdio();
+    existing.name = "ok".into();
+    m.change(|_| Ok(existing)).unwrap();
+    let result = m
+        .import_json(
+            r#"{"servers":{
+        "cwd":{"cwd":"private","command":"example"},
+        "both":{"command":"example","url":"https://example.org"},
+        "a-name-that-is-much-too-long-to-be-a-server-name":{"command":"example"},
+        "args":{"command":"example","args":[1]},
+        "bad-env":{"command":"example","env":{"SECRET":null}},
+        "bad-header":{"url":"https://example.org","headers":{"X":["private"]}},
+        "wrong":{"command":"example","type":"sse"},
+        " ":{},"bad":42,"none":{},"bad-url":{"url":"file:///private"},
+        "ok":{"command":"first"},"OK":{"command":"second"},"ok":{"command":"third"}
+    }}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        (result.imported, result.updated, result.errors.len()),
+        (0, 1, 13)
+    );
+    assert_eq!(m.list().unwrap()[0].input.config.command, "first");
+    assert!(!serde_json::to_string(&result).unwrap().contains("private"));
+    assert!(result.errors[0].error.contains("cwd"));
+    let invalid = m
+        .import_json(
+            r#"{"mcpServers":{"bad":{"command":null}},"servers":{"ok":{"command":"ignored"}}}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        (invalid.imported, invalid.updated, invalid.errors.len()),
+        (0, 0, 1)
+    );
+    assert_eq!(m.list().unwrap()[0].input.config.command, "first");
+}
+
+#[test]
+fn import_rejects_bad_envelopes_and_excessive_sizes() {
+    let m = manager();
+    for doc in [
+        "{",
+        "private",
+        "[]",
+        "{}",
+        "null",
+        r#"{"mcpServers":null,"servers":{}}"#,
+        r#"{"servers":[]}"#,
+    ] {
+        assert!(
+            !m.import_json(doc)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("private")
+        );
+    }
+    assert!(m.import_json(&"я".repeat(524289)).is_err());
+    let entries = (0..101)
+        .map(|i| format!(r#""{i}":{{}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        m.import_json(&format!(r#"{{"servers":{{{entries}}}}}"#))
+            .is_err()
+    );
+    assert!(m.list().unwrap().is_empty());
+}

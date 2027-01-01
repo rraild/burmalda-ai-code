@@ -2,6 +2,7 @@ mod client;
 pub mod commands;
 mod config;
 mod http;
+mod import;
 mod protocol;
 mod stdio;
 #[cfg(test)]

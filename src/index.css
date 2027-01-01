@@ -1059,6 +1059,8 @@ dialog.approval {
   color: var(--text);
 }
 .mcp-editor textarea { resize: vertical; }
+.mcp-editor input[type='file'] { overflow: hidden; }
+.mcp-import-errors { padding-left: 20px; margin: 8px 0 0; }
 .mcp-editor :is(input, select, textarea):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

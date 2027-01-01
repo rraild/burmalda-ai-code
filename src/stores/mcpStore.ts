@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import { call } from '../lib/ipc'
-import type { McpInput, McpServer } from '../lib/types'
+import type { McpImportResult, McpInput, McpServer } from '../lib/types'
 import { notify } from './chatStore'
 
 type McpState = {
   servers: McpServer[]
   load: () => Promise<void>
+  importJson: (text: string) => Promise<McpImportResult>
   save: (input: McpInput) => Promise<void>
   remove: (id: string) => Promise<void>
   setEnabled: (id: string, enabled: boolean) => Promise<void>
@@ -35,6 +36,11 @@ export const useMcp = create<McpState>((set, get) => {
       } catch (e) {
         if (revision === current) notify(e)
       }
+    },
+    async importJson(text) {
+      const result = await call<McpImportResult>('mcp_import', { json: text })
+      await get().load()
+      return result
     },
     async save(input) {
       // Validation errors belong to the still-open editor.

@@ -1,10 +1,19 @@
-use super::{ServerView, config::ServerInput};
+use super::{ServerView, config::ServerInput, import::McpImportResult};
 use crate::{Backend, error::Result};
 use tauri::State;
 
 #[tauri::command]
 pub async fn mcp_servers_list(state: State<'_, Backend>) -> Result<Vec<ServerView>> {
     state.mcp.list()
+}
+#[tauri::command]
+pub async fn mcp_import(state: State<'_, Backend>, json: String) -> Result<McpImportResult> {
+    let mut grants = state.grants.lock().await;
+    let result = state.mcp.import_json(&json)?;
+    if result.imported + result.updated > 0 {
+        grants.clear();
+    }
+    Ok(result)
 }
 #[tauri::command]
 pub async fn mcp_server_save(state: State<'_, Backend>, input: ServerInput) -> Result<ServerView> {
