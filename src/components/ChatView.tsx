@@ -1,4 +1,4 @@
-import { PanelLeft, Square, ShieldQuestion, MessageCircleQuestion, ArrowRight } from 'lucide-react'
+import { Square, ShieldQuestion, MessageCircleQuestion, ArrowRight } from 'lucide-react'
 import { EmptyState } from './EmptyState'
 import { AccountPill } from './AccountsTab'
 import { useAccounts } from '../stores/accountStore'
@@ -32,21 +32,13 @@ function PendingApproval() {
   )
 }
 
-export function Header({ open, toggle }: { open: boolean; toggle: () => void }) {
+export function Header() {
   const { id, sessions } = useSessions()
   const run = useChat((s) => s.chats[id]?.run)
   const title = sessions.find((s) => s.id === id)?.title ?? 'Новый чат'
   return (
     <header>
       <div className="brand">
-        <button
-          className="icon"
-          aria-expanded={open}
-          title={open ? 'Свернуть панель' : 'Показать панель'}
-          onClick={toggle}
-        >
-          <PanelLeft />
-        </button>
         <img src="/brand.svg" alt="" width="32" height="32" />
         <span>
           Burmalda <span>AI Code</span>
