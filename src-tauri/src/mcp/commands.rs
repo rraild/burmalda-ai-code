@@ -47,10 +47,8 @@ pub async fn mcp_server_set_tool_enabled(
 }
 #[tauri::command]
 pub async fn mcp_server_reconnect(state: State<'_, Backend>, id: String) -> Result<ServerView> {
-    let mut grants = state.grants.lock().await;
-    let view = state.mcp.toggle(&id, None)?;
-    grants.clear();
-    Ok(view)
+    // Grants already include the connection identity. Preserve unrelated grants.
+    state.mcp.toggle(&id, None)
 }
 #[tauri::command]
 pub async fn mcp_server_delete(state: State<'_, Backend>, id: String) -> Result<()> {

@@ -6,6 +6,7 @@ import { useMcp } from '../stores/mcpStore'
 const status = {
   ready: 'Подключён',
   connecting: 'Подключение…',
+  reconnecting: 'Переподключение…',
   error: 'Ошибка',
   disabled: 'Отключён',
 }

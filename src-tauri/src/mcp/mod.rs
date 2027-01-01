@@ -42,6 +42,7 @@ pub struct ServerView {
     log: Option<String>,
 }
 struct Server {
+    lifetime: CancellationToken,
     input: ServerInput,
     client: Option<Arc<Client>>,
     tools: Option<Vec<Tool>>,
@@ -50,6 +51,7 @@ struct Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
+        self.lifetime.cancel();
         if let Some(c) = &self.client {
             c.stop.cancel()
         }
@@ -68,7 +70,7 @@ impl Server {
         } else if !self.input.enabled {
             "disabled"
         } else if self.error.is_some() {
-            "error"
+            "reconnecting"
         } else if self.tools.is_some() {
             "ready"
         } else {
@@ -99,6 +101,18 @@ struct Route {
     server: String,
     original: String,
     client: Weak<Client>,
+    generation: u64,
+}
+
+impl Route {
+    // A Streamable HTTP 404 can renew a session without replacing its Client.
+    fn active_client(&self) -> Option<Arc<Client>> {
+        let c = self.client.upgrade()?;
+        if c.stop.is_cancelled() || c.session.lock().unwrap().generation != self.generation {
+            return None;
+        }
+        Some(c)
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +121,29 @@ pub struct Catalog {
     routes: HashMap<String, Route>,
 }
 impl Catalog {
+    pub(crate) fn grant_key(
+        &self,
+        root: &std::path::Path,
+        name: &str,
+        args: &Value,
+    ) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let scope = if is_tool(name) {
+            let route = self.routes.get(name)?;
+            let client = route.active_client()?;
+            json!([
+                root,
+                name,
+                args,
+                client.connection_id,
+                route.generation,
+                route.original
+            ])
+        } else {
+            json!([root, name, args])
+        };
+        Some(Sha256::digest(scope.to_string()).into())
+    }
     pub fn reference(&self, name: &str) -> Option<Value> {
         self.routes
             .get(name)
@@ -143,6 +180,7 @@ impl Registry {
                     server: server.input.name.clone(),
                     original: entry.original,
                     client: Arc::downgrade(client),
+                    generation: client.session.lock().unwrap().generation,
                 },
             );
             catalog.schemas.push(entry.schema);
@@ -156,8 +194,83 @@ struct Inner {
     http: reqwest::Client,
     app: Mutex<Option<tauri::AppHandle>>,
     state: Mutex<Registry>,
+    delays: [Duration; 5],
 }
 impl Inner {
+    // Each installed server owns a single retry loop. Never keep the manager
+    // alive while waiting for I/O, a list change or the next retry.
+    async fn monitor(
+        owner: Weak<Self>,
+        id: String,
+        mut client: Arc<Client>,
+        lifetime: CancellationToken,
+        delays: [Duration; 5],
+    ) {
+        let mut attempt = 0;
+        loop {
+            let mut initial = true;
+            loop {
+                let request = async {
+                    if initial {
+                        let connect = async {
+                            client.handshake().await?;
+                            client.list().await
+                        };
+                        tokio::time::timeout(CONNECT, connect)
+                            .await
+                            .unwrap_or_else(|_| Err("Время подключения истекло (60 с)".into()))
+                    } else {
+                        client.changed.notified().await;
+                        tokio::time::timeout(REFRESH, client.list())
+                            .await
+                            .unwrap_or_else(|_| {
+                                Err("Истекло время обновления списка инструментов".into())
+                            })
+                    }
+                };
+                let result = tokio::select! {
+                    biased;
+                    _ = lifetime.cancelled() => break,
+                    _ = client.stop.cancelled() => Err(client.failure.lock().unwrap().clone()
+                        .unwrap_or_else(|| client::LOST.into())),
+                    result = request => result,
+                };
+                let Some(manager) = owner.upgrade() else {
+                    break;
+                };
+                let failed = result.is_err();
+                manager.update(&id, &client, result);
+                if failed {
+                    break;
+                }
+                initial = false;
+                attempt = 0;
+            }
+            client.stop.cancel();
+            let deadline = tokio::time::Instant::now() + delays[attempt];
+            attempt = (attempt + 1).min(delays.len() - 1);
+            // Bound cleanup by the retry deadline. Closing a replaced connection
+            // remains best-effort even when the lifetime is already cancelled.
+            let _ = tokio::time::timeout_at(deadline, client.close_http()).await;
+            tokio::select! {
+                biased;
+                _ = lifetime.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => {}
+            }
+            let Some(manager) = owner.upgrade() else {
+                return;
+            };
+            let mut state = manager.state.lock().unwrap();
+            let Some(server) = state.servers.get_mut(&id) else {
+                return;
+            };
+            if lifetime.is_cancelled() || !server.input.enabled {
+                return;
+            }
+            client = Client::new(server.input.config.clone(), manager.http.clone());
+            server.client = Some(client.clone());
+        }
+    }
     fn emit(&self) {
         if let Some(app) = self.app.lock().unwrap().as_ref() {
             let _ = app.emit("mcp-changed", ());
@@ -176,7 +289,10 @@ impl Inner {
             return;
         }
         match result {
-            Ok(tools) => s.tools = Some(tools),
+            Ok(tools) => {
+                s.tools = Some(tools);
+                s.error = None;
+            }
             Err(error) => {
                 s.tools = None;
                 s.error = Some(format!(
@@ -197,6 +313,9 @@ impl Inner {
 pub struct Manager(Arc<Inner>);
 impl Manager {
     pub fn new(db: Db) -> Result<Self> {
+        Self::with_delays(db, [2, 5, 10, 20, 30].map(Duration::from_secs))
+    }
+    fn with_delays(db: Db, delays: [Duration; 5]) -> Result<Self> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(12))
@@ -205,6 +324,7 @@ impl Manager {
         Ok(Self(Arc::new(Inner {
             db,
             http,
+            delays,
             app: Mutex::default(),
             state: Mutex::default(),
         })))
@@ -213,7 +333,9 @@ impl Manager {
         *self.0.app.lock().unwrap() = Some(app);
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
-            let _ = manager.ensure_loaded();
+            if manager.ensure_loaded().is_ok() {
+                manager.0.emit();
+            }
         });
     }
     pub fn shutdown(&self) {
@@ -230,18 +352,18 @@ impl Manager {
                 self.install(&mut state, row.input, row.error);
             }
             state.loaded = true;
-            drop(state);
-            self.0.emit();
         }
         Ok(())
     }
     fn install(&self, state: &mut Registry, input: ServerInput, error: Option<String>) {
         let id = input.id.clone();
+        let lifetime = CancellationToken::new();
         let client = (input.enabled && error.is_none())
             .then(|| Client::new(input.config.clone(), self.0.http.clone()));
         state.servers.insert(
             id.clone(),
             Server {
+                lifetime: lifetime.clone(),
                 input,
                 client: client.clone(),
                 tools: None,
@@ -250,47 +372,13 @@ impl Manager {
             },
         );
         if let Some(c) = client {
-            let manager = Arc::downgrade(&self.0);
-            tokio::spawn(async move {
-                let mut initial = true;
-                loop {
-                    let request = async {
-                        if initial {
-                            let connect = async {
-                                c.handshake().await?;
-                                c.list().await
-                            };
-                            tokio::time::timeout(CONNECT, connect)
-                                .await
-                                .unwrap_or_else(|_| Err("Время подключения истекло (60 с)".into()))
-                        } else {
-                            c.changed.notified().await;
-                            tokio::time::timeout(REFRESH, c.list())
-                                .await
-                                .unwrap_or_else(|_| {
-                                    Err("Истекло время обновления списка инструментов".into())
-                                })
-                        }
-                    };
-                    let result = tokio::select! {
-                        biased;
-                        _ = c.stop.cancelled() => Err(c.failure.lock().unwrap().clone()
-                            .unwrap_or_else(|| client::LOST.into())),
-                        result = request => result,
-                    };
-                    let Some(owner) = manager.upgrade() else {
-                        break;
-                    };
-                    let failed = result.is_err();
-                    owner.update(&id, &c, result);
-                    if failed {
-                        break;
-                    }
-                    initial = false;
-                }
-                c.stop.cancel();
-                c.close_http().await;
-            });
+            tokio::spawn(Inner::monitor(
+                Arc::downgrade(&self.0),
+                id,
+                c,
+                lifetime,
+                self.0.delays,
+            ));
         }
     }
     fn list(&self) -> Result<Vec<ServerView>> {
@@ -379,10 +467,12 @@ impl Manager {
     }
     pub fn available(&self, catalog: &Catalog, name: &str) -> bool {
         catalog.routes.get(name).is_some_and(|route| {
-            self.catalog()
-                .routes
-                .get(name)
-                .is_some_and(|r| r.client.ptr_eq(&route.client) && r.original == route.original)
+            self.catalog().routes.get(name).is_some_and(|r| {
+                r.client.ptr_eq(&route.client)
+                    && r.original == route.original
+                    && r.generation == route.generation
+                    && route.active_client().is_some()
+            })
         })
     }
     pub async fn call(
@@ -401,7 +491,7 @@ impl Manager {
         if !self.available(catalog, name) {
             return unavailable();
         }
-        let Some(c) = route.client.upgrade() else {
+        let Some(c) = route.active_client() else {
             return unavailable();
         };
         match c.call(&route.original, args, stop, CALL).await {

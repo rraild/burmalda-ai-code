@@ -428,7 +428,7 @@ pub(crate) async fn run_loop(
                     .unwrap_or_else(|error| tools::Output::fail(format!("{error:#}")))
             } else {
                 let permitted = options.access.permits(root, name, &args);
-                if !permitted && !state.approve(e, root, name, &args, stop).await {
+                if !permitted && !state.approve(e, root, name, &args, stop, catalog).await {
                     tools::Output::fail("Действие отклонено пользователем")
                 } else if crate::mcp::is_tool(name) {
                     state

@@ -1030,6 +1030,7 @@ dialog.approval {
   background: currentColor;
 }
 .mcp-status[data-status='ready'] { color: var(--good); }
+.mcp-status[data-status='reconnecting'] { color: light-dark(#885100, #f8c46c); }
 .mcp-status[data-status='error'] { color: var(--bad); }
 .mcp-tool {
   border-left: 2px solid var(--stroke);

@@ -342,7 +342,9 @@ impl Approver {
                         task: None,
                     };
                     let state = events.app.state::<crate::Backend>();
-                    state.approve(&events, &root, &name, &args, &stop).await
+                    state
+                        .approve(&events, &root, &name, &args, &stop, &state.mcp.catalog())
+                        .await
                 })
             }),
         }

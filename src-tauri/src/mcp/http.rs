@@ -16,7 +16,7 @@ pub struct Session {
     id: Option<String>,
     legacy: Option<Url>,
     stream: CancellationToken,
-    generation: u64,
+    pub(super) generation: u64,
 }
 
 // A caller may cancel while renewing an expired session. Roll back the
@@ -61,9 +61,14 @@ fn content_type(response: &Response) -> &str {
         .unwrap_or("")
         .trim()
 }
-async fn json_body(mut response: Response) -> Rpc<Value> {
+async fn json_body(client: &Client, mut response: Response) -> Rpc<Value> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(network)
+        .inspect_err(|reason| client.disconnect(reason.clone()))?
+    {
         if bytes.len() + chunk.len() > MAX_BYTES {
             return Err("Ответ MCP превышает 10 МиБ".into());
         }
@@ -122,7 +127,11 @@ impl Client {
             .post(target)
             .header(header::ACCEPT, "application/json, text/event-stream")
             .json(msg);
-        self.headers(req, s).send().await.map_err(network)
+        self.headers(req, s)
+            .send()
+            .await
+            .map_err(network)
+            .inspect_err(|reason| self.disconnect(reason.clone()))
     }
     pub async fn post_one_way(&self, msg: &Value) -> Rpc<()> {
         let session = self.session.lock().unwrap().clone();
@@ -188,6 +197,7 @@ impl Client {
                 self.incoming(reply)?;
             }
         }
+        // Once the server accepted the event stream, EOF also ends our subscription.
         Err(LOST.into())
     }
     fn start_stream(self: &Arc<Self>, tx: Option<oneshot::Sender<()>>) {
@@ -200,7 +210,7 @@ impl Client {
                 _=s.stream.cancelled()=>(),
                 result=c.stream(s.clone(),tx)=>{
                     // A standalone GET stream is optional for Streamable HTTP.
-                    if required && let Err(reason)=result{c.disconnect(reason)}
+                    if let Err(reason)=result && (required || reason==LOST) {c.disconnect(reason)}
                 }
             }
         });
@@ -264,7 +274,9 @@ impl Client {
             s = self.session.lock().unwrap().clone();
             r = self.post(msg, &s).await?;
         } else if r.status() == StatusCode::NOT_FOUND && s.id.is_some() && !init {
-            self.recover(&s).await?;
+            self.recover(&s)
+                .await
+                .inspect_err(|reason| self.disconnect(reason.clone()))?;
             s = self.session.lock().unwrap().clone();
             r = self.post(msg, &s).await?;
         }
@@ -272,7 +284,13 @@ impl Client {
             return Ok(None);
         }
         if r.status() != StatusCode::OK {
-            return Err(status(r.status()));
+            let reason = status(r.status());
+            if matches!(r.status().as_u16(), 401 | 403)
+                || (r.status() == StatusCode::NOT_FOUND && s.id.is_some())
+            {
+                self.disconnect(reason.clone());
+            }
+            return Err(reason);
         }
         if init && let Some(id) = r.headers().get("Mcp-Session-Id") {
             let id = id
@@ -281,11 +299,15 @@ impl Client {
             self.session.lock().unwrap().id = Some(id.into());
         }
         let reply = match content_type(&r) {
-            "application/json" => json_body(r).await?,
+            "application/json" => json_body(self, r).await?,
             "text/event-stream" => {
                 let mut stream = Box::pin(events(r));
                 loop {
-                    let event = stream.next().await.ok_or(LOST)??;
+                    let event = stream
+                        .next()
+                        .await
+                        .unwrap_or_else(|| Err(LOST.into()))
+                        .inspect_err(|reason| self.disconnect(reason.clone()))?;
                     if let Some(value) = self.event(event).await?
                         && value["id"] == msg["id"]
                     {
