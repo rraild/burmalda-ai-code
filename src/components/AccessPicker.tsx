@@ -1,3 +1,4 @@
+import { mcpRef } from '../lib/mcp'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Shield, ShieldCheck, ShieldAlert, Check, ChevronDown } from 'lucide-react'
 import type { Access, AgentEvent } from '../lib/types'
@@ -164,14 +165,24 @@ export function Approval({ event }: { event: AgentEvent }) {
   const domain = typeof args?.domain === 'string' ? args.domain : ''
   const filename = typeof args?.filename === 'string' ? args.filename : ''
   const url = typeof args?.url === 'string' ? args.url : ''
-  const title = browserDomain
-    ? `Открыть домен ${domain}?`
-    : browserDownload
-      ? `Скачать файл ${filename}?`
-      : `Разрешить ${toolTitles[name ?? ''] ?? name}?`
+  const mcp = mcpRef(name ?? '', event.mcp)
+  const title = mcp
+    ? `Разрешить вызов «${mcp.tool}» на MCP-сервере «${mcp.server}»?`
+    : browserDomain
+      ? `Открыть домен ${domain}?`
+      : browserDownload
+        ? `Скачать файл ${filename}?`
+        : `Разрешить ${toolTitles[name ?? ''] ?? name}?`
   return (
     <PermissionDialog title={title} cancel={() => answer('deny')}>
-      {browserDomain ? (
+      {mcp ? (
+        <>
+          <p className="warm">
+            Вызов выполнит внешний MCP-сервер «{mcp.server}». Проверьте аргументы.
+          </p>
+          <pre dir="ltr">{JSON.stringify(args, null, 2)}</pre>
+        </>
+      ) : browserDomain ? (
         <>
           <p>
             Агент открывает сайт <code>{domain}</code> в браузере.
@@ -211,7 +222,9 @@ export function Approval({ event }: { event: AgentEvent }) {
             </p>
           )}
           {name === 'webfetch' && (
-            <p className="warm">Страница загружается по сети; её содержимое может быть небезопасным.</p>
+            <p className="warm">
+              Страница загружается по сети; её содержимое может быть небезопасным.
+            </p>
           )}
         </>
       )}

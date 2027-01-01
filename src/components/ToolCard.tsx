@@ -1,5 +1,6 @@
 import {
   Bot,
+  Plug,
   ChevronRight,
   FileText,
   FolderTree,
@@ -11,7 +12,8 @@ import {
   ListTodo,
   MessageCircleQuestion,
 } from 'lucide-react'
-import type { Tool } from '../lib/types'
+import { mcpRef } from '../lib/mcp'
+import type { McpRef, Tool } from '../lib/types'
 import { memo, useLayoutEffect, useRef } from 'react'
 import { openLightbox } from './Lightbox'
 const labels: Record<string, string> = {
@@ -41,10 +43,16 @@ const labels: Record<string, string> = {
   browser_close: 'Браузер: закрыть',
   browser_eval: 'Браузер: JavaScript',
 }
-function summary(t: Pick<Tool, 'name' | 'args'>): string {
+function toolLabel(name: string, ref?: McpRef): string {
+  const mcp = mcpRef(name, ref)
+  return mcp ? 'MCP · ' + mcp.server : (labels[name] ?? name)
+}
+
+function summary(t: Pick<Tool, 'name' | 'args' | 'mcp'>): string {
+  const mcp = mcpRef(t.name, t.mcp)
+  if (mcp) return mcp.tool
   const args = t.args ?? {}
-  if (t.name === 'todowrite')
-    return Array.isArray(args.todos) ? `задач: ${args.todos.length}` : '.'
+  if (t.name === 'todowrite') return Array.isArray(args.todos) ? `задач: ${args.todos.length}` : '.'
   if (t.name === 'todoread') return 'текущий план'
   if (t.name === 'question') {
     if (!Array.isArray(args.questions)) return '.'
@@ -77,35 +85,35 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
   }, [t.output, t.name])
   const Symbol = t.running
     ? LoaderCircle
-    : t.name.startsWith('browser_')
-      ? Globe
-      : t.name === 'bash'
-        ? Terminal
-        : t.name === 'task'
-          ? Bot
-          : t.name === 'read_file'
-            ? FileText
-            : t.name === 'list_dir'
-              ? FolderTree
-              : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
-                ? FilePenLine
-                : t.name === 'todowrite' || t.name === 'todoread'
-                  ? ListTodo
-                  : t.name === 'question'
-                    ? MessageCircleQuestion
-                    : Search
+    : t.name.startsWith('mcp__')
+      ? Plug
+      : t.name.startsWith('browser_')
+        ? Globe
+        : t.name === 'bash'
+          ? Terminal
+          : t.name === 'task'
+            ? Bot
+            : t.name === 'read_file'
+              ? FileText
+              : t.name === 'list_dir'
+                ? FolderTree
+                : t.name === 'edit_file' || t.name === 'write_file' || t.name === 'apply_patch'
+                  ? FilePenLine
+                  : t.name === 'todowrite' || t.name === 'todoread'
+                    ? ListTodo
+                    : t.name === 'question'
+                      ? MessageCircleQuestion
+                      : Search
   return (
     <details
       className={'tool ' + (t.isError ? 'failed' : '')}
       open={
-        (t.running && (t.name === 'bash' || t.name === 'task')) ||
-        t.isError ||
-        !!t.images?.length
+        (t.running && (t.name === 'bash' || t.name === 'task')) || t.isError || !!t.images?.length
       }
     >
       <summary>
         <Symbol className={t.running ? 'animate-spin' : ''} />
-        {labels[t.name] ?? t.name}
+        {toolLabel(t.name, t.mcp)}
         <code className="truncate">{summary(t)}</code>
         <ChevronRight className="ml-auto" />
       </summary>
@@ -117,9 +125,9 @@ export const ToolCard = memo(function ToolCard({ tool: t }: { tool: Tool }) {
               <div key={i} className={'child-tool' + (a.isError ? ' failed' : '')}>
                 <span className="child-tool-title">
                   {a.running && <LoaderCircle className="animate-spin" />}
-                  {labels[a.name] ?? a.name}
+                  {toolLabel(a.name, a.mcp)}
                 </span>
-                <code>{summary({ name: a.name, args: a.args })}</code>
+                <code>{summary(a)}</code>
               </div>
             ) : (
               <p key={i} className={'child-' + a.kind}>

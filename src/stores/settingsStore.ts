@@ -3,7 +3,7 @@ import type { Model, Settings } from '../lib/types'
 import { call } from '../lib/ipc'
 import { notify } from './chatStore'
 
-type Tab = 'accounts' | 'general' | 'voice'
+type Tab = 'accounts' | 'general' | 'voice' | 'mcp'
 type Prefs = {
   value: Settings
   models: Model[]
