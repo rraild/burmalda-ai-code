@@ -54,7 +54,7 @@ do {
     Start-Sleep -Milliseconds 500
 } until ([datetime]::UtcNow -gt $deadline)
 if (!$app -or (Get-Item $exe).VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) { throw 'Restart or version check failed' }
-$null = Find-Control 'Войдите в ChatGPT'
+$null = Find-Control 'Подключите ChatGPT'
 Click-Button 'Настройки*'
 # Chromium can expose the product name and dynamic version as separate text nodes.
 $null = Find-Control "*$env:EXPECTED_VERSION"

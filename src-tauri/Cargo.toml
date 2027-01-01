@@ -1,6 +1,6 @@
 [package]
 name = "burmalda-ai-code"
-version = "0.1.1"
+version = "0.2.0"
 description = "Burmalda AI Code"
 authors = ["Burmalda"]
 edition = "2024"
