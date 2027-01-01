@@ -186,6 +186,16 @@ impl App {
                 K::Esc => {
                     self.cancel();
                 }
+                K::Char('c' | 'C' | 'с' | 'С') if !ctrl => {
+                    let e = self.engine.clone();
+                    self.spawn(false, async move {
+                        let message = match e.copy_oauth_link().await {
+                            Ok(()) => "Ссылка скопирована. Откройте её на этом компьютере.".into(),
+                            Err(err) => err.to_string(),
+                        };
+                        Ok(Update::LoginStatus(message))
+                    });
+                }
                 K::Enter => {
                     let e = self.engine.clone();
                     self.spawn(false, async move {

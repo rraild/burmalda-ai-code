@@ -23,6 +23,7 @@ mod input;
 pub struct Ui {
     pub generation: usize,
     pub login_scroll: usize,
+    pub login_status: String,
     pub chats: Chats,
     pub models: Vec<Model>,
     pub accounts: Vec<Account>,
@@ -283,6 +284,12 @@ impl App {
             }
             Update::Sent | Update::Done => (),
             Update::Note(note) => self.ui.notice = note,
+            Update::LoginStatus(text) => {
+                if self.ui.login.is_some() {
+                    self.ui.login_scroll = 0;
+                    self.ui.login_status = text;
+                }
+            }
             Update::Title(title) => {
                 self.ui.edit().meta["title"] = json!(title);
                 self.list()
@@ -334,7 +341,10 @@ impl App {
                 )
             }
             "login-url" if self.ui.login.is_some() => {
-                self.ui.login = Some(v.as_str().unwrap_or_default().into())
+                let url = v.as_str().unwrap_or_default();
+                self.ui.login = Some(format!(
+                    "Не удалось открыть браузер. Откройте ссылку вручную на этом компьютере:\n{url}"
+                ))
             }
             "mcp-changed" => {
                 if self
@@ -468,8 +478,9 @@ impl App {
                         | crate::services::Service::Suggest,
                     ) => "Git",
                     Login(_) => {
-                        ui.login = Some(String::new());
+                        ui.login = Some("Завершите вход в браузере на этом компьютере.".into());
                         ui.login_scroll = 0;
+                        ui.login_status.clear();
                         "Вход"
                     }
                     Compact => "Сжатие",

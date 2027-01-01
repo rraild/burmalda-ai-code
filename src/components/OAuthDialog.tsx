@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { CircleCheck, CircleAlert, LoaderCircle, ExternalLink, RotateCcw } from 'lucide-react'
+import { CircleCheck, CircleAlert, Copy, LoaderCircle, ExternalLink, RotateCcw } from 'lucide-react'
 import { useAccounts } from '../stores/accountStore'
 
 export function OAuthDialog() {
-  const { auth, close, login, reopen } = useAccounts()
+  const { auth, close, login, reopen, copyLink } = useAccounts()
   const ref = useRef<HTMLDialogElement>(null)
   const phase = auth?.phase
   useEffect(() => {
@@ -53,7 +53,13 @@ export function OAuthDialog() {
               : 'Завершите вход в браузере и вернитесь в приложение.')}
         </p>
       </div>
-      <footer>
+      <footer className={phase === 'waiting' ? 'login-actions' : undefined}>
+        {phase === 'waiting' && (
+          <button onClick={copyLink}>
+            <Copy />
+            Скопировать ссылку
+          </button>
+        )}
         {phase !== 'success' && (
           <button disabled={stopping} onClick={close}>
             Отмена

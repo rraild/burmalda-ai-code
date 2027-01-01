@@ -875,6 +875,13 @@ dialog.approval {
   justify-content: center;
   gap: 12px;
 }
+.auth-dialog .login-actions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+}
+.login-actions .primary {
+  grid-column: 1 / -1;
+}
 .update-dialog progress {
   width: 100%;
   margin-block: 8px;

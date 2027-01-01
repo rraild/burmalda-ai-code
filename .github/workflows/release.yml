@@ -16,6 +16,8 @@ jobs:
   release:
     runs-on: windows-latest
     timeout-minutes: 50
+    env:
+      CLI_PATH: src-tauri/target/release/burmalda.exe
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,7 +89,22 @@ jobs:
           $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
           if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
           cargo run --manifest-path src-tauri/Cargo.toml --locked --release --example verify_update -- $installer[0].FullName latest.json
-      - name: Match uploaded SHA-256 digests before publishing
+          if ($LASTEXITCODE) { throw 'Installer verification failed' }
+          # Tauri can preserve additional platforms from an existing draft on retry.
+          $platforms = (Get-Content latest.json -Raw | ConvertFrom-Json).platforms
+          foreach ($platform in $platforms.PSObject.Properties) {
+            if ($platform.Value.url -cne $platforms.'windows-x86_64'.url) { throw 'Expected only the verified NSIS installer in the updater' }
+          }
+      - name: Build and verify the standalone Windows x64 CLI
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p burmalda-cli --bin burmalda
+          if ($LASTEXITCODE) { throw 'CLI build failed' }
+          $version = & $env:CLI_PATH --version
+          if ($LASTEXITCODE -or ($version -join "`n") -cne "burmalda $($env:TAG.Substring(1))") { throw 'Unexpected CLI version' }
+      - name: Upload the CLI and match uploaded SHA-256 digests before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.bundle.outputs.releaseId }}
@@ -95,12 +112,26 @@ jobs:
           TAG_OBJECT: ${{ steps.version.outputs.object }}
         run: |
           $path = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
-          $release = gh api $path | ConvertFrom-Json
-          if (!$release.draft -or $release.tag_name -ne $env:TAG) { throw 'Unexpected release' }
-          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:TAG" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $ref.object.sha -ne $env:TAG_OBJECT) { throw 'Release tag changed' }
-          $files = @(Get-Item 'latest.json', 'src-tauri/target/release/bundle/nsis/*-setup.exe', 'src-tauri/target/release/bundle/nsis/*-setup.exe.sig')
-          if ($files.Count -ne 3) { throw 'Missing release files' }
+          function Get-VerifiedDraft {
+            $release = gh api $path | ConvertFrom-Json
+            if ($LASTEXITCODE -or !$release.draft -or $release.tag_name -ne $env:TAG) { throw 'Unexpected release' }
+            $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:TAG" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $ref.object.sha -ne $env:TAG_OBJECT) { throw 'Release tag changed' }
+            return $release
+          }
+          $release = Get-VerifiedDraft
+          $cli = Get-Item $env:CLI_PATH
+          # Replace only this draft's CLI asset on retry, never resolve a release by tag.
+          $previous = $release.assets | Where-Object name -eq $cli.Name
+          if ($previous) {
+            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/assets/$($previous.id)"
+            if ($LASTEXITCODE) { throw 'Could not replace CLI asset' }
+          }
+          gh api --method POST "https://uploads.github.com/$path/assets?name=$($cli.Name)" --input $cli.FullName -H 'Content-Type: application/octet-stream' -H "Content-Length: $($cli.Length)" --silent
+          if ($LASTEXITCODE) { throw 'CLI upload failed' }
+          $release = Get-VerifiedDraft
+          $files = @(Get-Item 'latest.json', 'src-tauri/target/release/bundle/nsis/*-setup.exe', 'src-tauri/target/release/bundle/nsis/*-setup.exe.sig', $env:CLI_PATH)
+          if ($files.Count -ne 4) { throw 'Missing release files' }
           foreach ($file in $files) {
             $asset = $release.assets | Where-Object name -eq ($file.Name -replace ' ', '.')
             if ($asset.digest -ne "sha256:$((Get-FileHash $file.FullName).Hash)") { throw "Digest mismatch: $file" }

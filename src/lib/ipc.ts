@@ -22,12 +22,14 @@ export async function subscribe(
   accounts: () => void,
   limits: () => void,
   mcp: () => void,
+  oauthReady: (opened: boolean) => void,
 ) {
   const off = await Promise.all([
     listen<AgentEvent>('agent-event', (e) => event(e.payload)),
     listen('accounts-changed', accounts),
     listen('limits-changed', limits),
     listen('mcp-changed', mcp),
+    listen<boolean>('oauth-ready', ({ payload }) => oauthReady(payload)),
   ])
   return () => off.forEach((f) => f())
 }

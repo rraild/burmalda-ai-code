@@ -15,6 +15,7 @@ pub enum Update {
     Switch(Box<Chat>),
     Sent,
     Note(String),
+    LoginStatus(String),
     Accounts(Vec<Account>),
     Models(Vec<Model>),
     Files(Vec<String>),
