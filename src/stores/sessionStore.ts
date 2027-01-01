@@ -8,6 +8,7 @@ import type {
   UndoInfo,
   Workspace,
 } from '../lib/types'
+import { emptyHistory, move, prune, visit, type History } from '../lib/sessionHistory'
 import { call } from '../lib/ipc'
 import { forgetAttachment } from '../lib/attachments'
 import { notify, useChat } from './chatStore'
@@ -27,7 +28,9 @@ interface Sessions {
   init: () => Promise<void>
   pick: () => Promise<void>
   project: (w: Workspace, target?: string) => Promise<void>
-  activate: (id: string) => Promise<void>
+  history: History
+  navigate: (delta: -1 | 1) => void
+  activate: (id: string, history?: History) => Promise<void>
   refresh: () => Promise<void>
   create: () => Promise<void>
   rename: (sessionId: string, title: string) => Promise<void>
@@ -86,6 +89,12 @@ function handleContext(id: string, data: StoredContext | null) {
 export const useSessions = create<Sessions>((set, get) => ({
   workspaces: [],
   sessions: [],
+  history: emptyHistory,
+  navigate(delta) {
+    const { history, activate } = get()
+    const next = move(history, delta)
+    if (next !== history) void activate(next.ids[next.index], next)
+  },
   id: '',
   model: useSettings.getState().value.model,
   loading: false,
@@ -131,7 +140,7 @@ export const useSessions = create<Sessions>((set, get) => ({
   },
   async refresh() {
     const sessions = await call<Session[]>('sessions_list')
-    set({ sessions })
+    set((s) => ({ sessions, history: prune(s.history, sessions) }))
   },
   async project(workspace, sessionId = get().id) {
     try {
@@ -148,12 +157,13 @@ export const useSessions = create<Sessions>((set, get) => ({
       notify(e)
     }
   },
-  async activate(id) {
+  async activate(id, history) {
     const row = get().sessions.find((s) => s.id === id)
     if (!row) return
     localStorage.lastSession = id
     set({
       id,
+      history: history ?? visit(get().history, id),
       model: row.model,
       effort: row.effort,
       workspace:

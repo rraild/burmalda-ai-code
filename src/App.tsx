@@ -3,6 +3,7 @@ import { GitPanel } from './components/GitPanel'
 import { useMcp } from './stores/mcpStore'
 import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
+import { Titlebar } from './components/Titlebar'
 import { Sidebar } from './components/Sidebar'
 import { ChatView, Header } from './components/ChatView'
 import { SettingsModal } from './components/SettingsModal'
@@ -145,20 +146,23 @@ export default function App() {
     return () => window.removeEventListener('keydown', key, true)
   }, [])
   return (
-    <div className="shell">
-      <Header open={open} toggle={() => toggle(!open)} />
-      <div className="workspace">
-        {open && (
-          <>
-            <Sidebar />
-            <button
-              className="scrim"
-              onClick={() => toggle(false)}
-              aria-label="Скрыть боковую панель"
-            />
-          </>
-        )}
-        <ChatView />
+    <>
+      <Titlebar open={open} toggle={() => toggle((value) => !value)} />
+      <div className="shell">
+        <Header />
+        <div className="workspace">
+          {open && (
+            <>
+              <Sidebar />
+              <button
+                className="scrim"
+                onClick={() => toggle(false)}
+                aria-label="Скрыть боковую панель"
+              />
+            </>
+          )}
+          <ChatView />
+        </div>
       </div>
       {gitOpen && <GitPanel />}
       <OAuthDialog />
@@ -177,6 +181,6 @@ export default function App() {
           </div>
         )
       )}
-    </div>
+    </>
   )
 }

@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Burmalda AI Code", "width": 1280, "height": 850, "minWidth": 760, "minHeight": 570, "center": true, "backgroundColor": "#111214" }],
+    "windows": [{ "title": "Burmalda AI Code", "width": 1280, "height": 850, "minWidth": 760, "minHeight": 570, "center": true, "decorations": false, "backgroundColor": "#111214" }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: data:; style-src 'self' 'unsafe-inline'; script-src 'self'" }
   },
   "plugins": {
