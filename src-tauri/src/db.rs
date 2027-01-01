@@ -199,6 +199,9 @@ impl Db {
         Ok(())
     }
     pub fn active_grant(&self, id: &str) -> Result<ActiveGrant> {
+        self.load_grant(id, true)
+    }
+    pub(crate) fn load_grant(&self, id: &str, mark_failure: bool) -> Result<ActiveGrant> {
         use rusqlite::OptionalExtension;
         let (mut c, version) = self.conn()?.query_row(
             "SELECT email,chatgpt_account_id,plan,access_token,refresh_token,expires_at,grant_version
@@ -207,7 +210,9 @@ impl Db {
             .optional()?.ok_or_else(||err("Аккаунт недоступен"))?;
         let open = |s: &str| {
             tokens::open(s).inspect_err(|e| {
-                let _ = self.mark(id, version, None, &e.to_string());
+                if mark_failure {
+                    let _ = self.mark(id, version, None, &e.to_string());
+                }
             })
         };
         c.access = open(&c.access)?;

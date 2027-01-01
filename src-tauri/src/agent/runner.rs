@@ -154,7 +154,7 @@ async fn summarize_once(
     let outcome = tokio::select! {
         biased;
         _ = stop.cancelled() => Err(Error::Cancelled),
-        result = state.respond(events, &body, &mut step, &mut turn) => result,
+        result = state.respond(events, &body, &mut step, &mut turn,crate::pool::AccountPolicy::Normal) => result,
     };
     outcome?;
     let text = step.text.trim();
@@ -313,7 +313,7 @@ pub(crate) async fn run_loop(
         let outcome = tokio::select! {
             biased;
             _=stop.cancelled()=>Err(Error::Cancelled),
-            result=state.respond(e,&body,&mut step,&mut turn)=>result,
+            result=state.respond(e,&body,&mut step,&mut turn,crate::pool::AccountPolicy::Normal)=>result,
         };
         let final_text = step.text.clone();
         let mut parts = vec![];

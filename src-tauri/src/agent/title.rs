@@ -126,7 +126,13 @@ pub async fn generate(
     let mut step = types::Step::default();
     let mut turn = crate::llm::codex::TurnState::default();
     if state
-        .respond(&events, &body, &mut step, &mut turn)
+        .respond(
+            &events,
+            &body,
+            &mut step,
+            &mut turn,
+            crate::pool::AccountPolicy::Normal,
+        )
         .await
         .is_err()
     {

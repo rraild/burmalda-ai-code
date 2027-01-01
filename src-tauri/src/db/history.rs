@@ -202,6 +202,13 @@ impl Db {
     // Returns the workspace folder for a session together with whether it is the
     // built-in default folder. Legacy sessions without a folder move to it.
     pub fn root(&self, session: &str) -> Result<(PathBuf, bool)> {
+        self.resolve_root(session, true)
+    }
+    pub(crate) fn resolve_root(
+        &self,
+        session: &str,
+        attach_legacy: bool,
+    ) -> Result<(PathBuf, bool)> {
         let db = self.conn()?;
         let (own, is_default): (Option<String>, Option<bool>) = db
             .query_row(
@@ -217,10 +224,12 @@ impl Db {
         let (key, path) = self
             .default_workspace(&db)?
             .ok_or_else(|| err("Папка по умолчанию недоступна"))?;
-        db.execute(
-            "UPDATE sessions SET workspace_id=? WHERE id=? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT id FROM workspaces))",
-            params![key, session],
-        )?;
+        if attach_legacy {
+            db.execute(
+                "UPDATE sessions SET workspace_id=? WHERE id=? AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT id FROM workspaces))",
+                params![key, session],
+            )?;
+        }
         Ok((Self::checked_root(&path)?, true))
     }
     pub fn sessions(&self) -> Result<Vec<Value>> {
