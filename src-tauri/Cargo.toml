@@ -4,7 +4,7 @@ default-members = [".", "crates/burmalda-core"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 
 [package]
 name = "burmalda-ai-code"
@@ -36,6 +36,13 @@ dirs = "7"
 anyhow = "1"
 base64 = "0.22"
 minisign-verify = "0.3.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-registry = "0.101"
+
+[[example]]
+name = "cli_path"
+test = true
 
 [profile.dev]
 debug = 0

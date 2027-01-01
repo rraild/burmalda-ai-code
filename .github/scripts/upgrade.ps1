@@ -1,7 +1,9 @@
 # This test installs a published application. Run only on disposable hosted runners.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a hosted runner' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Requires a GitHub-hosted Windows runner'
+}
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
 $exe = "$env:LOCALAPPDATA\Burmalda AI Code\burmalda-ai-code.exe"
@@ -54,6 +56,7 @@ do {
     Start-Sleep -Milliseconds 500
 } until ([datetime]::UtcNow -gt $deadline)
 if (!$app -or (Get-Item $exe).VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) { throw 'Restart or version check failed' }
+& .\.github\scripts\test-cli-install.ps1 -VerifyUpgradeVersion $env:EXPECTED_VERSION
 $null = Find-Control 'Подключите ChatGPT'
 Click-Button 'Настройки*'
 # Chromium can expose the product name and dynamic version as separate text nodes.
