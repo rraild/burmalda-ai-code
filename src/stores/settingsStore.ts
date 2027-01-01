@@ -31,7 +31,7 @@ export const useSettings = create<Prefs>((set, get) => ({
     {
       id: model,
       name: 'GPT-6.3 Astra',
-      levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
   ],
   async catalog() {

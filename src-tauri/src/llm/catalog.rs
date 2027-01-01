@@ -94,10 +94,9 @@ pub fn valid_effort(level: &str) -> bool {
 impl Model {
     pub fn fallback(id: &str) -> Self {
         let end = match id {
-            "gpt-6.3-astra" => 9,
-            "gpt-6-luna" | "gpt-5.6-luna" => 7,
+            // Higher levels require explicit support from the remote catalog.
             "gpt-5.5" => 6,
-            _ if MODELS.contains(&id) => 8,
+            _ if MODELS.contains(&id) => 7,
             _ => 6,
         };
         Self {
@@ -201,7 +200,12 @@ mod tests {
         // Out-of-range windows are ignored and the safe default stays.
         assert_eq!(models[3].context_window, DEFAULT_CONTEXT_WINDOW);
         assert_eq!(fallback().len(), 12);
-        assert_eq!(fallback()[0].effort("infinity"), "persistent");
+        for model in fallback() {
+            for choice in ["infinity", "persistent", "ultra"] {
+                assert!(matches!(model.effort(choice), "max" | "xhigh"));
+            }
+        }
+        assert_eq!(Model::fallback("gpt-6.3-astra").effort("infinity"), "max");
         assert_eq!(Model::fallback("gpt-5.5").effort("infinity"), "xhigh");
     }
 }

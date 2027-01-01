@@ -20,6 +20,9 @@ pub fn failure(status: u16, body: &Value, retry: Option<i64>) -> Failure {
         return Failure::Limit(delay.max(1));
     }
     let info = match code {
+        "invalid_value" if error["param"] == "reasoning.effort" => {
+            "Модель отклонила уровень рассуждений. Выберите более низкий уровень."
+        }
         "context_length_exceeded" | "context_window_exceeded" => {
             "История превысила контекст модели. Начните новый чат."
         }
@@ -109,6 +112,14 @@ mod tests {
         assert_eq!(s.output, vec![raw]);
         assert_eq!(s.usage["total_tokens"], 5);
     }
+    #[test]
+    fn invalid_effort_explains_the_setting_without_echoing_server_text() {
+        let v = json!({"error":{"code":"invalid_value","param":"reasoning.effort","message":"private"}});
+        let msg = failure(400, &v, None).description();
+        assert!(msg.contains("уровень рассуждений"));
+        assert!(!msg.contains("private"));
+    }
+
     #[test]
     fn only_identified_limits_are_switched() {
         let v = json!({"error":{"type":"usage_limit_reached","resets_in_seconds":75}});
