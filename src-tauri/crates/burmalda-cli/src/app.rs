@@ -40,6 +40,10 @@ pub struct Ui {
     pub page: usize,
     pub focus_tool: bool,
     pub mouse_rows: Vec<(u16, usize)>,
+    pub mouse_columns: std::ops::Range<u16>,
+    pub dragging: bool,
+    pub too_small: bool,
+    pub visible_request: Option<(String, usize)>,
 }
 pub struct Voice {
     pub id: String,
@@ -212,7 +216,11 @@ impl App {
         let update = match result {
             Ok(update) => update,
             Err(err) => {
-                self.ui.error(err.to_string());
+                if self.ui.chats.current == id {
+                    self.ui.error(err.to_string());
+                } else if let Some(chat) = self.ui.chats.map.get_mut(&id) {
+                    chat.push(Kind::Error, err.to_string(), "", "");
+                }
                 return;
             }
         };
@@ -231,15 +239,34 @@ impl App {
                     c.branch = branch
                 }
             }
-            Update::List(list) => self.ui.sessions = list,
+            Update::List(list) => {
+                self.ui.sessions = list;
+                if let Some(m) = &mut self.ui.menu
+                    && m.live_sessions
+                {
+                    let selected = m.selected();
+                    m.rows.retain(|(_, op)| !matches!(op, Action::Open(_)));
+                    jobs::sessions(&self.ui.sessions, m);
+                    let rows = m.visible();
+                    m.index = match selected {
+                        Some(Action::Open(id)) => rows
+                            .iter()
+                            .position(|(_, op)| matches!(op, Action::Open(key) if key == &id))
+                            .unwrap_or_default(),
+                        _ => m.index.min(rows.len().saturating_sub(1)),
+                    };
+                    self.ui.mouse_rows.clear();
+                }
+            }
             Update::Accounts(accounts) => {
                 self.ui.accounts = accounts;
-                if let Some(menu) = &mut self.ui.menu
-                    && menu.title.starts_with("Аккаунты ChatGPT")
+                if foreground {
+                    self.ui.menu = Some(menu::account_list(&self.ui.accounts));
+                } else if let Some(menu) = &mut self.ui.menu
+                    && menu.live_accounts
                 {
-                    let i = menu.index;
-                    *menu = menu::account_list(&self.ui.accounts);
-                    menu.index = i.min(menu.rows.len() - 1);
+                    menu.refresh_accounts(&self.ui.accounts);
+                    self.ui.mouse_rows.clear();
                 }
             }
             Update::Models(models) => self.ui.models = models,
@@ -252,7 +279,7 @@ impl App {
                         ))
                     })
                 }
-                self.ui.menu = Some(menu);
+                self.ui.menu = Some(*menu);
             }
             Update::Sent | Update::Done => (),
             Update::Note(note) => self.ui.notice = note,
@@ -428,7 +455,7 @@ impl App {
                 m.form = Some((Editor::new(initial), *next));
                 ui.menu = Some(m)
             }
-            Account(i) => ui.menu = Some(menu::account(&ui.accounts, i)),
+            Account(id) => ui.menu = Some(menu::account(&ui.accounts, &id)),
             _ => {
                 if ui.busy.is_some() {
                     ui.notice = "Дождитесь завершения операции".into();
@@ -442,6 +469,7 @@ impl App {
                     ) => "Git",
                     Login(_) => {
                         ui.login = Some(String::new());
+                        ui.login_scroll = 0;
                         "Вход"
                     }
                     Compact => "Сжатие",
@@ -455,6 +483,16 @@ impl App {
     }
     fn slash(&mut self, name: &str, args: &str) {
         use Action as A;
+        if name == "sessions" {
+            self.list()
+        }
+        if name == "accounts" {
+            let e = self.engine.clone();
+            self.spawn(
+                false,
+                async move { Ok(Update::Accounts(e.accounts_list()?)) },
+            );
+        }
         let ui = &mut self.ui;
         let chat = ui.chat();
         let prompt = |label: &str, op: A| {
@@ -469,6 +507,7 @@ impl App {
             "help" => menu::palette(chat, true),
             "sessions" => {
                 let mut m = Menu::new("Чаты");
+                m.live_sessions = true;
                 m.search();
                 m.add("＋ Новый чат", A::New);
                 m.add("Поиск по сообщениям…", A::prompt("Поиск", "", A::Search));

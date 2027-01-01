@@ -208,6 +208,7 @@ impl View {
                 &format!("{} {label}", if selected { "›" } else { " " }),
                 if selected { p.focus() } else { p.normal },
             );
+            ui.mouse_columns = area.x..area.right();
             ui.mouse_rows.push((y, i));
             y += 1;
         }
@@ -225,6 +226,7 @@ impl View {
         );
         ui.page = if rows > 0 { rows } else { visible };
         if let Some(req) = ui.chats.requests.items.front_mut() {
+            ui.visible_request = Some((s(&req.body, "requestId").into(), req.index));
             req.scroll = top
         } else if ui.login.is_some() {
             ui.login_scroll = top

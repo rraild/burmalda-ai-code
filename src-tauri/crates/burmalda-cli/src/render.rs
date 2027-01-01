@@ -14,6 +14,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 #[path = "overlay.rs"]
 mod overlay;
+#[cfg(test)]
+#[path = "screens.rs"]
+mod screens;
 #[path = "transcript.rs"]
 mod transcript;
 
@@ -144,7 +147,10 @@ impl View {
         let w = area.width;
         f.render_widget(Block::default().style(p.normal), area);
         ui.mouse_rows.clear();
-        if w < 48 || h < 14 {
+        ui.mouse_columns = 2..w.saturating_sub(2);
+        ui.visible_request = None;
+        ui.too_small = w < 48 || h < 14;
+        if ui.too_small {
             f.render_widget(
                 Paragraph::new("Увеличьте окно до 48 × 14").style(p.bad),
                 area,

@@ -1,7 +1,7 @@
 //! All operations that can touch disk, network or subprocesses run outside the input loop.
 use crate::{
     accounts, editor,
-    menu::{self, Action, Menu},
+    menu::{Action, Menu},
     services,
     state::{Chat, array, s},
 };
@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
 pub enum Update {
-    Show(Menu),
+    Show(Box<Menu>),
     Switch(Box<Chat>),
     Sent,
     Note(String),
@@ -104,9 +104,9 @@ pub async fn perform(
     } = ctx;
     match op {
         Service(op) => {
-            return Ok(Update::Show(
+            return Ok(Update::Show(Box::new(
                 services::run(&e, id, op, input, &models).await?,
-            ));
+            )));
         }
         Search => {
             let mut menu = Menu::new("Результаты поиска");
@@ -115,7 +115,7 @@ pub async fn perform(
                 menu.note("Ничего не найдено")
             }
             sessions(&list, &mut menu);
-            return Ok(Update::Show(menu));
+            return Ok(Update::Show(Box::new(menu)));
         }
         Workspaces => {
             let mut m = Menu::new("Рабочая папка");
@@ -133,7 +133,7 @@ pub async fn perform(
             for w in e.workspace_list()? {
                 m.add(s(&w, "path"), Workspace(Some(s(&w, "path").into())))
             }
-            return Ok(Update::Show(m));
+            return Ok(Update::Show(Box::new(m)));
         }
         Open(_) | New | Fork | Delete | Workspace(_) => {
             let next = match op {
@@ -158,7 +158,7 @@ pub async fn perform(
         }
         Rename => {
             e.sessions_rename(id, input.clone())?;
-            return Ok(Update::Title(input));
+            return Ok(Update::Title(input.trim().into()));
         }
         Model(name, level) => {
             e.sessions_model(id, name.clone(), level.clone()).await?;
@@ -198,7 +198,7 @@ pub async fn perform(
                     ),
                 );
             }
-            return Ok(Update::Show(m));
+            return Ok(Update::Show(Box::new(m)));
         }
         Undo(run) => {
             let res = e.undo_turn(id, run).await?;
@@ -207,7 +207,7 @@ pub async fn perform(
             for item in res.skipped {
                 m.note(format!("{} · {}", item.path, item.reason))
             }
-            return Ok(Update::Show(m));
+            return Ok(Update::Show(Box::new(m)));
         }
         QueueSend(mid) => {
             e.queue_send(id, mid).await?;
@@ -219,7 +219,7 @@ pub async fn perform(
         }
         QueueEdit(mid) => {
             e.queue_edit(id, mid.clone(), input.clone()).await?;
-            return Ok(Update::Queued(mid, Some(input)));
+            return Ok(Update::Queued(mid, Some(input.trim().into())));
         }
         Attach => {
             let paths = if Path::new(&input).is_file() {
@@ -243,7 +243,7 @@ pub async fn perform(
         Refresh(key) => e.limits_refresh(key).await?,
         _ => bail!("Действие недоступно"),
     }
-    Ok(Update::Show(menu::account_list(&e.accounts_list()?)))
+    Ok(Update::Accounts(e.accounts_list()?))
 }
 
 pub async fn send(

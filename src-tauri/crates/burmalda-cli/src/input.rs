@@ -104,6 +104,8 @@ impl App {
             return;
         }
         match key.code {
+            K::Left if m.picker => m.step(-1),
+            K::Right if m.picker => m.step(1),
             K::Up | K::BackTab => m.step(-1),
             K::Down | K::Tab => m.step(1),
             K::Enter => {
@@ -132,6 +134,8 @@ impl App {
     }
     pub fn key(&mut self, key: KeyEvent) {
         let code = key.code;
+        self.ui.dragging = false;
+        self.ui.mouse_rows.clear();
         let ctrl = key.modifiers.contains(M::CONTROL);
         self.ui.notice.clear();
         if ctrl && code == K::Char('q') {
@@ -210,7 +214,9 @@ impl App {
             return;
         }
         if ctrl && code == K::Char('p') {
+            self.list();
             let mut m = menu::palette(self.ui.chat(), false);
+            m.live_sessions = true;
             jobs::sessions(&self.ui.sessions, &mut m);
             self.ui.menu = Some(m);
             return;
@@ -220,6 +226,9 @@ impl App {
             return;
         }
         if code == K::F(6) || code == K::Enter && self.ui.voice.is_some() {
+            if self.ui.voice.is_some() && self.ui.chat().draft.edit.text.trim() == "/voice" {
+                self.ui.edit().draft.edit = Editor::default();
+            }
             self.voice();
             return;
         }

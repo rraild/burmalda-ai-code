@@ -191,6 +191,44 @@ async fn failed_turn_leaves_a_persistent_queue_for_manual_send() {
 }
 
 #[tokio::test]
+async fn enter_only_answers_the_question_that_was_drawn() {
+    use crate::{render::View, terminal::dispatch};
+    use crossterm::event::Event;
+    use ratatui::{Terminal, backend::TestBackend};
+    use serde_json::json;
+    let Some(profile) = Profile::new() else {
+        return;
+    };
+    let (mut app, _) = profile.app().await;
+    let mut view = View::default();
+    let mut draw = |app: &mut App, w| {
+        Terminal::new(TestBackend::new(w, 24))
+            .unwrap()
+            .draw(|f| view.draw(f, &mut app.ui))
+            .unwrap();
+    };
+    let enter = Event::Key(K::Enter.into());
+    let q = json!({"question":"Выбор", "options":[{"label":"A"},{"label":"B"}]});
+    app.ui.edit().active = Some("run".into());
+    app.ui
+        .chats
+        .reduce(json!({"type":"question", "sessionId":app.ui.chats.current,
+        "runId":"run", "requestId":"q", "questions":[q, q]}));
+    dispatch(&mut app, enter.clone());
+    draw(&mut app, 30);
+    dispatch(&mut app, enter.clone());
+    assert_eq!(app.ui.chats.requests.items[0].index, 0);
+    draw(&mut app, 80);
+    dispatch(&mut app, enter.clone());
+    dispatch(&mut app, enter);
+    assert_eq!(app.ui.chats.requests.items[0].index, 1);
+    draw(&mut app, 80);
+    dispatch(&mut app, Event::Key(K::Down.into()));
+    assert_eq!(app.ui.chats.requests.items[0].cursor, 1);
+    app.engine.shutdown().await;
+}
+
+#[tokio::test]
 async fn switching_chats_keeps_drafts_and_confirmed_access_separate() {
     let Some(profile) = Profile::new() else {
         return;

@@ -58,7 +58,7 @@ pub enum Action {
     Attach,
     Detach(String),
     Login(Option<String>),
-    Account(usize),
+    Account(String),
     Remove(String),
     Enable(String, bool),
     Move(String, usize),
@@ -90,6 +90,9 @@ pub struct Menu {
     pub scroll: usize,
     pub form: Option<(Editor, Action)>,
     pub filter: Option<Editor>,
+    pub picker: bool,
+    pub live_sessions: bool,
+    pub live_accounts: bool,
 }
 impl Menu {
     pub fn new(title: impl Into<String>) -> Self {
@@ -106,6 +109,20 @@ impl Menu {
     }
     pub fn add(&mut self, label: impl Into<String>, action: impl Into<Action>) {
         self.rows.push((label.into(), action.into()))
+    }
+    pub fn refresh_accounts(&mut self, list: &[Account]) {
+        let selected = self.selected();
+        *self = account_list(list);
+        self.index = self
+            .rows
+            .iter()
+            .position(|(_, action)| match (&selected, action) {
+                (Some(Action::Account(id)), Action::Account(key)) => id == key,
+                (Some(Action::Login(None)), Action::Login(None))
+                | (Some(Action::Refresh(None)), Action::Refresh(None)) => true,
+                _ => false,
+            })
+            .unwrap_or_default();
     }
     pub fn search(&mut self) {
         self.filter = Some(Editor::default())
@@ -198,6 +215,7 @@ pub fn models(chat: &Chat, list: &[Model], effort: bool) -> Menu {
     });
     let model = s(&chat.meta, "model");
     let level = s(&chat.meta, "effort");
+    m.picker = true;
     if effort {
         let fallback = Model::fallback(model);
         let model = list.iter().find(|v| v.id == model).unwrap_or(&fallback);
@@ -207,14 +225,30 @@ pub fn models(chat: &Chat, list: &[Model], effort: bool) -> Menu {
             }
             m.add(l, Action::Model(model.id.clone(), l.into()));
         }
+        if level == "infinity" {
+            m.index = m.rows.len()
+        }
+        m.add(
+            "infinity · максимум модели",
+            Action::Model(model.id.clone(), "infinity".into()),
+        );
     } else {
+        m.search();
         for v in list {
             if v.id == model {
                 m.index = m.rows.len()
             }
             m.add(
                 format!("{}   {} · {}k", v.name, v.id, v.context_window / 1000),
-                Action::Model(v.id.clone(), v.effort(level).into()),
+                Action::Model(
+                    v.id.clone(),
+                    if level == "infinity" {
+                        level
+                    } else {
+                        v.effort(level)
+                    }
+                    .into(),
+                ),
             );
         }
     }
@@ -222,6 +256,7 @@ pub fn models(chat: &Chat, list: &[Model], effort: bool) -> Menu {
 }
 pub fn modes(chat: &Chat) -> Menu {
     let mut m = Menu::new("Режим доступа");
+    m.picker = true;
     for (mode, description) in [
         (Access::Ask, "Спрашивать разрешение"),
         (Access::Auto, "Автоматически в проекте"),
@@ -247,15 +282,16 @@ pub fn modes(chat: &Chat) -> Menu {
 }
 pub fn account_list(list: &[Account]) -> Menu {
     let mut m = Menu::new("Аккаунты ChatGPT · использовано");
+    m.live_accounts = true;
     for (i, a) in list.iter().enumerate() {
-        m.add(accounts::describe(a, i + 1), Action::Account(i));
+        m.add(accounts::describe(a, i + 1), Action::Account(a.id.clone()));
     }
     m.add("＋ Войти через браузер", Action::Login(None));
     m.add("Обновить лимиты", Action::Refresh(None));
     m
 }
-pub fn account(list: &[Account], i: usize) -> Menu {
-    let Some(a) = list.get(i) else {
+pub fn account(list: &[Account], key: &str) -> Menu {
+    let Some((i, a)) = list.iter().enumerate().find(|(_, a)| a.id == key) else {
         return account_list(list);
     };
     let id = || a.id.clone();

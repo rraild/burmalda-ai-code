@@ -187,6 +187,18 @@ mod tests {
         }
     }
     #[test]
+    fn refreshing_accounts_preserves_identity_and_non_account_rows() {
+        use crate::menu::{Action, account_list};
+        let mut list = vec![account("first"), account("second")];
+        let mut menu = account_list(&list);
+        list.reverse();
+        menu.refresh_accounts(&list);
+        assert!(matches!(menu.selected(), Some(Action::Account(id)) if id == "first"));
+        menu.step(1);
+        menu.refresh_accounts(&[]);
+        assert!(matches!(menu.selected(), Some(Action::Login(None))));
+    }
+    #[test]
     fn email_is_unambiguous_or_requires_id() {
         let list = [account("first"), account("second")];
         assert!(find(&list, "test@example.org").is_err());
