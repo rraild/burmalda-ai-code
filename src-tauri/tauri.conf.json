@@ -1,12 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Burmalda AI Code",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "identifier": "com.burmalda.aicode",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "pnpm build",
+    "beforeBundleCommand": "node src-tauri/nsis/build.mjs",
     "frontendDist": "../dist"
   },
   "app": {
@@ -26,6 +27,12 @@
     "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
-    "windows": { "nsis": { "languages": ["Russian", "English"], "installMode": "currentUser" } }
+    "windows": {
+      "nsis": {
+        "languages": ["Russian", "English"],
+        "installMode": "currentUser",
+        "installerHooks": "nsis/cli.nsh"
+      }
+    }
   }
 }

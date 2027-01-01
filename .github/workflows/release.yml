@@ -17,7 +17,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 50
     env:
-      CLI_PATH: src-tauri/target/release/burmalda.exe
+      CLI_PATH: src-tauri/target/nsis-cli/burmalda.exe
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,15 +95,17 @@ jobs:
           foreach ($platform in $platforms.PSObject.Properties) {
             if ($platform.Value.url -cne $platforms.'windows-x86_64'.url) { throw 'Expected only the verified NSIS installer in the updater' }
           }
-      - name: Build and verify the standalone Windows x64 CLI
+      - name: Verify the bundled and standalone Windows x64 CLI
         env:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
-          cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p burmalda-cli --bin burmalda
-          if ($LASTEXITCODE) { throw 'CLI build failed' }
           $version = & $env:CLI_PATH --version
           if ($LASTEXITCODE -or ($version -join "`n") -cne "burmalda $($env:TAG.Substring(1))") { throw 'Unexpected CLI version' }
+          $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
+          ./.github/scripts/test-cli-install.ps1 -Installer $installer[0].FullName -Cli $env:CLI_PATH
+          if ($LASTEXITCODE) { throw 'CLI installation test failed' }
       - name: Upload the CLI and match uploaded SHA-256 digests before publishing
         env:
           GH_TOKEN: ${{ github.token }}

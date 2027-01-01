@@ -50,3 +50,13 @@ jobs:
         env:
           BURMALDA_CLIPBOARD_TEST_RUNNER: ${{ runner.environment }}
       - run: cargo build --locked --workspace --manifest-path src-tauri/Cargo.toml
+      - name: Test bundled CLI install, update and uninstall
+        run: |
+          $config = Join-Path $env:RUNNER_TEMP 'ci-bundle.json'
+          '{"bundle":{"createUpdaterArtifacts":false,"windows":{"nsis":{"compression":"none"}}}}' | Set-Content $config
+          pnpm tauri bundle --debug --ci --config $config
+          if ($LASTEXITCODE) { throw 'NSIS build failed' }
+          $installer = @(Get-ChildItem 'src-tauri/target/debug/bundle/nsis/*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
+          ./.github/scripts/test-cli-install.ps1 -Installer $installer[0].FullName -Cli src-tauri/target/debug/burmalda.exe
+          if ($LASTEXITCODE) { throw 'CLI installation test failed' }
