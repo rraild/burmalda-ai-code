@@ -32,6 +32,7 @@ import {
 import { matchRanges, matchSegments } from '@ui-sdk/react/text-match'
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 
+import { useOptionDrag } from '../useOptionDrag'
 import type { GlassTempo } from './engine'
 import { GlassPopupAnchor, GlassPopupSurface, useGlassPopup } from './glass-popup'
 import type { GlassSurface } from './glass-surface'
@@ -45,6 +46,7 @@ export type GlassSelectOption = {
 }
 
 export type GlassSelectProps = {
+  dragSelect?: boolean
   label: ReactNode
   options: GlassSelectOption[]
   value?: string | null
@@ -73,7 +75,8 @@ const matched = (text: string, query: string) => {
   return ranges.length ? matchSegments(text, ranges).map((s, i) => (s.match ? s.text : <span key={i} className="opacity-60">{s.text}</span>)) : text
 }
 
-export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, search, empty = 'No results', disabled, name, tempo, surface, className = '' }: GlassSelectProps) {
+export function GlassSelect({ dragSelect = false, label, options, value, defaultValue, onValueChange, placeholder, search, empty = 'No results', disabled, name, tempo, surface, className = '' }: GlassSelectProps) {
+  const drag = useOptionDrag('[role="option"]', !dragSelect || disabled)
   const popup = useGlassPopup({ matchWidth: true, tempo, surface })
   const controlled = value !== undefined ? { value } : {}
   const initial = defaultValue !== undefined ? { defaultValue } : {}
@@ -115,7 +118,10 @@ export function GlassSelect({ label, options, value, defaultValue, onValueChange
     else runs.push({ group: o.group, from: search ? i + 1 : i, options: [o] })
   })
   const list = (
-    <SelectList className={`max-h-72 overflow-y-auto rounded-[18px] outline-none${search ? ' overscroll-contain' : ''}`}>
+    <SelectList
+      {...(dragSelect ? drag : {})}
+      data-drag-select={dragSelect ? '' : undefined}
+      className={`max-h-72 overflow-y-auto rounded-[18px] outline-none${search ? ' overscroll-contain' : ''}`}>
       {runs.map(({ group, from, options }) =>
         group ? (
           <SelectGroup key={`${group} ${options[0].value}`}>
