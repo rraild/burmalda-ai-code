@@ -21,9 +21,8 @@ fn shell(line: &str) -> Command {
     cmd
 }
 #[cfg(windows)]
-async fn attach(child: &mut Child) -> Result<std::os::windows::io::OwnedHandle> {
+pub(crate) fn group(child: &Child) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
-    use tokio::io::AsyncWriteExt;
     use windows_sys::Win32::System::JobObjects::*;
     let process = child.raw_handle().context("Нет процесса")?;
     // The shell waits on stdin until the kill-on-close job owns the process.
@@ -45,6 +44,12 @@ async fn attach(child: &mut Child) -> Result<std::os::windows::io::OwnedHandle> 
         );
         job
     };
+    Ok(job)
+}
+#[cfg(windows)]
+async fn attach(child: &mut Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use tokio::io::AsyncWriteExt;
+    let job = group(child)?;
     child
         .stdin
         .take()
@@ -64,7 +69,7 @@ fn shell(line: &str) -> Command {
     cmd
 }
 #[cfg(unix)]
-struct Group(i32);
+pub(crate) struct Group(i32);
 #[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
@@ -75,6 +80,10 @@ impl Drop for Group {
 }
 #[cfg(unix)]
 async fn attach(child: &mut Child) -> Result<Group> {
+    group(child)
+}
+#[cfg(unix)]
+pub(crate) fn group(child: &Child) -> Result<Group> {
     Ok(Group(child.id().context("Нет процесса")? as i32))
 }
 

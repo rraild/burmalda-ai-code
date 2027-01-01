@@ -214,22 +214,23 @@ impl Backend {
         let request = db::id();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.approvals.lock().await.insert(request.clone(), tx);
-        e.emit(
-            "approval",
-            json!({"requestId":request,"root":root,"name":name,"args":args}),
-        );
+        let mut payload = json!({"requestId":request,"root":root,"name":name,"args":args});
+        let catalog = self.mcp.catalog();
+        if let Some(reference) = catalog.reference(name) {
+            payload["mcp"] = reference;
+        }
+        e.emit("approval", payload);
         let result = tokio::select! { biased; _=stop.cancelled()=>Decision::Deny, answer=rx=>answer.unwrap_or(Decision::Deny) };
         self.approvals.lock().await.remove(&request);
         match result {
             Decision::Allow => true,
             Decision::Deny => false,
             Decision::Always => {
-                self.grants
-                    .lock()
-                    .await
-                    .entry(e.session.clone())
-                    .or_default()
-                    .insert(key);
+                let mut grants = self.grants.lock().await;
+                if crate::mcp::is_tool(name) && !self.mcp.available(&catalog, name) {
+                    return false;
+                }
+                grants.entry(e.session.clone()).or_default().insert(key);
                 true
             }
         }

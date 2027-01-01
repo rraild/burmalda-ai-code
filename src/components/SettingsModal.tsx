@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { Settings2, Users, X, Mic } from 'lucide-react'
+import { Settings2, Users, X, Mic, Plug } from 'lucide-react'
 import { useSettings } from '../stores/settingsStore'
+import { McpTab } from './McpTab'
 import { AccessPicker } from './AccessPicker'
 import { AccountsTab } from './AccountsTab'
 import { UpdateSettings } from './UpdateDialog'
@@ -160,9 +161,19 @@ export function SettingsModal() {
             <Mic />
             Диктовка
           </button>
+          <button
+            className={'row ' + (tab === 'mcp' ? 'selected' : '')}
+            onClick={() => open('mcp')}
+          >
+            <Plug />
+            MCP
+          </button>
         </nav>
         <section>
-          {tab === 'general' ? <General /> : tab === 'voice' ? <VoiceSettings /> : <AccountsTab />}
+          {tab === 'general' && <General />}
+          {tab === 'voice' && <VoiceSettings />}
+          {tab === 'accounts' && <AccountsTab />}
+          {tab === 'mcp' && <McpTab />}
         </section>
         <button className="icon close" title="Закрыть (Esc)" onClick={() => open()}>
           <X />

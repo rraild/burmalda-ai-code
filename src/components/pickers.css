@@ -1,4 +1,31 @@
 /* Steel pickers built on the Liquid Glass kit. Only documented className props are styled. */
+[data-glass-popup] [role='listbox'] {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  scrollbar-gutter: stable;
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-track,
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-corner {
+  background: transparent;
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-button {
+  display: none;
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--stroke);
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 26%, transparent);
+}
+[data-glass-popup] [role='listbox']::-webkit-scrollbar-thumb:active {
+  background: color-mix(in srgb, var(--text) 42%, transparent);
+}
+
 .model-select {
   width: auto !important;
   flex: 0 1 auto;

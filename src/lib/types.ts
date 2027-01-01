@@ -138,10 +138,35 @@ export interface QuestionAnswer {
   question: string
   answers: string[]
 }
+export type McpStatus = 'disabled' | 'connecting' | 'ready' | 'error'
+export type McpKeyValue = { key: string; value: string }
+export type McpTool = { name: string; description: string }
+export type McpRef = { server: string; tool: string }
+export interface McpInput {
+  id?: string
+  name: string
+  enabled: boolean
+  transport: 'stdio' | 'http'
+  command: string
+  args: string[]
+  env: McpKeyValue[]
+  url: string
+  headers: McpKeyValue[]
+}
+export interface McpServer extends McpInput {
+  id: string
+  status: McpStatus
+  toolsCount: number
+  tools: McpTool[]
+  error: string | null
+  log: string | null
+}
+
 export type ChildActivity =
   | { kind: 'text' | 'reasoning'; text: string }
   | {
       kind: 'tool'
+      mcp?: McpRef
       callId: string
       name: string
       args: Record<string, unknown>
@@ -150,6 +175,7 @@ export type ChildActivity =
       running?: boolean
     }
 export interface Tool {
+  mcp?: McpRef
   callId: string
   name: string
   args: Record<string, unknown>

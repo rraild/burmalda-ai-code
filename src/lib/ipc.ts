@@ -21,11 +21,13 @@ export async function subscribe(
   event: (e: AgentEvent) => void,
   accounts: () => void,
   limits: () => void,
+  mcp: () => void,
 ) {
   const off = await Promise.all([
     listen<AgentEvent>('agent-event', (e) => event(e.payload)),
     listen('accounts-changed', accounts),
     listen('limits-changed', limits),
+    listen('mcp-changed', mcp),
   ])
   return () => off.forEach((f) => f())
 }

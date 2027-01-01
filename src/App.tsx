@@ -1,3 +1,4 @@
+import { useMcp } from './stores/mcpStore'
 import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
 import { Sidebar } from './components/Sidebar'
@@ -64,6 +65,7 @@ export default function App() {
       () => {
         void load()
       },
+      () => void useMcp.getState().load(),
     )
     // Refresh the account quota every five minutes while the window is visible.
     const limits = setInterval(() => {

@@ -3,7 +3,7 @@ import type { Model, Settings } from '../lib/types'
 import { call } from '../lib/ipc'
 import { notify } from './chatStore'
 
-type Tab = 'accounts' | 'general' | 'voice'
+type Tab = 'accounts' | 'general' | 'voice' | 'mcp'
 type Prefs = {
   value: Settings
   models: Model[]
@@ -31,7 +31,7 @@ export const useSettings = create<Prefs>((set, get) => ({
     {
       id: model,
       name: 'GPT-6.3 Astra',
-      levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+      levels: ['low', 'medium', 'high', 'xhigh', 'max'],
     },
   ],
   async catalog() {

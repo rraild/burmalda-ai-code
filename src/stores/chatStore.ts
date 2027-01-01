@@ -315,6 +315,7 @@ export const useChat = create<Chats>((set, get) => ({
       } else if (e.type === 'tool_start') {
         child.push({
           kind: 'tool',
+          mcp: e.mcp,
           callId: e.callId ?? '',
           name: e.name ?? '',
           args: e.args ?? {},
@@ -347,6 +348,7 @@ export const useChat = create<Chats>((set, get) => ({
       case 'tool_start':
         parts.push({
           type: 'tool_call',
+          mcp: e.mcp,
           name: e.name!,
           args: e.args!,
           callId: e.callId!,
