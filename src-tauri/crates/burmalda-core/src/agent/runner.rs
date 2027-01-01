@@ -1,6 +1,6 @@
 use super::{compact, prompt};
 use crate::{
-    Backend,
+    Engine,
     error::{Error, Result, err},
     events::Events,
     llm::types::{self, Step},
@@ -73,7 +73,7 @@ pub fn is_browser(name: &str) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
-    state: &Backend,
+    state: &std::sync::Arc<Engine>,
     e: &Events,
     root: &Path,
     default_workspace: bool,
@@ -137,7 +137,7 @@ pub(crate) fn context_event(
 }
 
 async fn summarize_once(
-    state: &Backend,
+    state: &Engine,
     events: &Events,
     options: &Options,
     stop: &CancellationToken,
@@ -176,7 +176,7 @@ pub(crate) enum CompactOutcome {
 // later turns. Returns the new estimated token count when compaction happened.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn compact_now(
-    state: &Backend,
+    state: &Engine,
     e: &Events,
     options: &Options,
     stop: &CancellationToken,
@@ -248,7 +248,7 @@ pub(crate) async fn compact_now(
 // own tool list and system prompt, and are never written to the chat history.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_loop(
-    state: &Backend,
+    state: &std::sync::Arc<Engine>,
     e: &Events,
     root: &Path,
     default_workspace: bool,
@@ -403,7 +403,7 @@ pub(crate) async fn run_loop(
             } else if is_browser(name) {
                 let approver = if options.access == tools::access::Access::Ask {
                     Some(crate::browser::Approver::backend(
-                        e.app.clone(),
+                        state.clone(),
                         e.session.clone(),
                         e.run.clone(),
                         root.to_owned(),

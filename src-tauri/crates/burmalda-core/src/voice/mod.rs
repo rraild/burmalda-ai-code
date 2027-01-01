@@ -2,7 +2,7 @@ mod audio;
 mod models;
 mod recognize;
 use crate::{
-    Backend,
+    Engine,
     db::Settings,
     error::{Result, err},
 };
@@ -16,7 +16,6 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, State};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Default)]
@@ -25,21 +24,25 @@ struct Control {
     cancel: CancellationToken,
 }
 struct Job {
-    app: AppHandle,
+    sink: Arc<dyn crate::EventSink>,
     id: String,
     prefs: Settings,
     control: Control,
 }
 pub struct Voice {
     active: Arc<Mutex<Option<Control>>>,
+    worker: Mutex<Option<Worker>>,
+}
+struct Worker {
     tx: mpsc::Sender<Job>,
+    thread: std::thread::JoinHandle<()>,
 }
 impl Voice {
     pub fn new(dir: PathBuf) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
         let active = Arc::new(Mutex::new(None));
         let current = active.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("tinyasr".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
@@ -67,13 +70,27 @@ impl Voice {
                     job.state("idle");
                 }
             })?;
-        Ok(Self { tx, active })
+        Ok(Self {
+            worker: Mutex::new(Some(Worker { tx, thread })),
+            active,
+        })
+    }
+
+    pub async fn shutdown(&self) {
+        let worker = self.worker.lock().unwrap().take();
+        if let Some(Worker { tx, thread }) = worker {
+            drop(tx);
+            if let Some(control) = self.active.lock().unwrap().as_ref() {
+                control.cancel.cancel();
+            }
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
     }
 }
 impl Job {
     fn emit(&self, event: &str, mut data: Value) {
         data["id"] = json!(self.id);
-        let _ = self.app.emit(event, data);
+        self.sink.emit(event, data);
     }
     fn state(&self, state: &str) {
         self.emit("voice_state", json!({"state":state}))
@@ -131,42 +148,44 @@ impl Job {
     }
 }
 
-#[tauri::command]
-pub fn voice_start(
-    app: AppHandle,
-    state: State<Backend>,
-    voice: State<Voice>,
-    id: String,
-) -> Result<()> {
-    let mut active = voice
-        .active
-        .lock()
-        .map_err(|_| err("Микрофон недоступен"))?;
-    if active.is_some() {
-        return Err(err("Диктовка уже запущена"));
+impl Engine {
+    pub fn voice_start(&self, id: String) -> Result<()> {
+        let mut active = self
+            .voice
+            .active
+            .lock()
+            .map_err(|_| err("Микрофон недоступен"))?;
+        if active.is_some() {
+            return Err(err("Диктовка уже запущена"));
+        }
+        let control = Control::default();
+        self.voice
+            .worker
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or_else(|| err("Диктовка остановлена"))?
+            .tx
+            .send(Job {
+                sink: self.events.clone(),
+                id,
+                prefs: self.db.settings()?,
+                control: control.clone(),
+            })
+            .map_err(|_| err("Перезапустите приложение для диктовки"))?;
+        *active = Some(control);
+        Ok(())
     }
-    let control = Control::default();
-    voice
-        .tx
-        .send(Job {
-            app,
-            id,
-            prefs: state.db.settings()?,
-            control: control.clone(),
-        })
-        .map_err(|_| err("Перезапустите приложение для диктовки"))?;
-    *active = Some(control);
-    Ok(())
-}
-#[tauri::command]
-pub fn voice_stop(voice: State<Voice>) {
-    if let Some(c) = voice.active.lock().unwrap().as_ref() {
-        c.stop.cancel()
+
+    pub fn voice_stop(&self) {
+        if let Some(c) = self.voice.active.lock().unwrap().as_ref() {
+            c.stop.cancel()
+        }
     }
-}
-#[tauri::command]
-pub fn voice_cancel(voice: State<Voice>) {
-    if let Some(c) = voice.active.lock().unwrap().as_ref() {
-        c.cancel.cancel()
+
+    pub fn voice_cancel(&self) {
+        if let Some(c) = self.voice.active.lock().unwrap().as_ref() {
+            c.cancel.cancel()
+        }
     }
 }

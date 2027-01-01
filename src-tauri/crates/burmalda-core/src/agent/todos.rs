@@ -1,4 +1,4 @@
-use crate::{Backend, db, events::Events, tools::Output};
+use crate::{Engine, db, events::Events, tools::Output};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -123,7 +123,7 @@ pub fn format(todos: &[Todo]) -> String {
     text
 }
 
-fn store(state: &Backend, session: &str, todos: &[Todo]) -> Result<Vec<Value>> {
+fn store(state: &Engine, session: &str, todos: &[Todo]) -> Result<Vec<Value>> {
     let values = todos
         .iter()
         .map(serde_json::to_value)
@@ -132,7 +132,7 @@ fn store(state: &Backend, session: &str, todos: &[Todo]) -> Result<Vec<Value>> {
     Ok(values)
 }
 
-pub fn write(state: &Backend, e: &Events, args: &Value) -> Output {
+pub fn write(state: &Engine, e: &Events, args: &Value) -> Output {
     let result = (|| -> Result<String> {
         let todos = parse(args)?;
         let values = store(state, &e.session, &todos)?;
@@ -148,7 +148,7 @@ pub fn write(state: &Backend, e: &Events, args: &Value) -> Output {
     }
 }
 
-pub fn read(state: &Backend, e: &Events) -> Output {
+pub fn read(state: &Engine, e: &Events) -> Output {
     match state.db.todos(&e.session) {
         Ok(values) => {
             let todos: Vec<Todo> = values

@@ -1,5 +1,5 @@
 use crate::{
-    Backend,
+    Engine,
     auth::{oauth, tokens::Credentials},
     db::{Account, ActiveGrant, now},
     error::{Result, err},
@@ -13,23 +13,22 @@ use crate::{
 use chrono::{Local, TimeZone};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc, time::Duration};
-use tauri::{AppHandle, Emitter, Manager};
+
 use tokio::sync::Mutex;
 
-pub fn timer(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if app
-                .state::<Backend>()
-                .db
-                .reset_limits(now())
-                .unwrap_or(false)
-            {
-                let _ = app.emit("accounts-changed", ());
+pub fn timer(
+    db: crate::db::Db,
+    sink: Arc<dyn crate::EventSink>,
+    stop: tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while !stop.is_cancelled() {
+            if db.reset_limits(now()).unwrap_or(false) {
+                sink.emit("accounts-changed", Value::Null);
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(30)) => {} }
         }
-    });
+    })
 }
 
 fn exhausted(accounts: &[Account]) -> String {
@@ -97,7 +96,7 @@ impl Transport for ResponseStream<'_> {
     }
 }
 
-impl Backend {
+impl Engine {
     async fn account_lock(&self, id: &str) -> Arc<Mutex<()>> {
         self.refresh
             .lock()
@@ -302,8 +301,8 @@ impl Backend {
             }
             return Err(err(last.unwrap_or_else(|| exhausted(&accounts))));
         }
-        let app = events.app.clone();
-        let limits_app = events.app.clone();
+        let app = events.sink.clone();
+        let limits_app = events.sink.clone();
         self.rotate(
             ResponseStream {
                 client: &self.client,
@@ -313,10 +312,10 @@ impl Backend {
                 turn,
             },
             move || {
-                let _ = app.emit("accounts-changed", ());
+                app.emit("accounts-changed", Value::Null);
             },
             move || {
-                let _ = limits_app.emit("limits-changed", ());
+                limits_app.emit("limits-changed", Value::Null);
             },
             |from, to, reason| {
                 events.emit(
@@ -338,25 +337,9 @@ mod tests {
             (self.0)(c)
         }
     }
-    fn fixture() -> Backend {
-        let db = crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
-        let backend = Backend {
-            mcp: crate::mcp::Manager::new(db.clone()).unwrap(),
-            catalog: Default::default(),
-            approvals: Default::default(),
-            questions: Default::default(),
-            grants: Default::default(),
-            runs: Default::default(),
-            db,
-            attachments: crate::attachments::Store::new(std::env::temp_dir()),
-            pending: Default::default(),
-            browsers: crate::browser::Manager::new(
-                std::env::temp_dir().join("burmalda-browser-test"),
-            ),
-            client: reqwest::Client::new(),
-            login: Default::default(),
-            refresh: Default::default(),
-        };
+    fn fixture() -> (tempfile::TempDir, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = crate::tests::engine(dir.path()).0;
         let db = &backend.db;
         for user in ["a", "b"] {
             db.save_login(&Credentials {
@@ -369,12 +352,12 @@ mod tests {
             })
             .unwrap()
         }
-        backend
+        (dir, backend)
     }
 
     #[tokio::test]
     async fn concurrent_401_refreshes_once_even_if_first_run_is_cancelled() {
-        let backend = fixture();
+        let (_dir, backend) = fixture();
         let id = &backend.db.accounts().unwrap()[0].id;
         let (start, started) = tokio::sync::oneshot::channel();
         let (finish, done) = tokio::sync::oneshot::channel();
@@ -408,7 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn stale_refresh_and_error_cannot_overwrite_login() {
-        let backend = fixture();
+        let (_dir, backend) = fixture();
         let db = backend.db.clone();
         let id = &db.accounts().unwrap()[0].id;
         let current = backend
@@ -432,7 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_during_refresh_saves_rotation_but_prevents_request() {
-        let backend = fixture();
+        let (_dir, backend) = fixture();
         let db = backend.db.clone();
         let id = &db.accounts().unwrap()[0].id;
         let result = backend
@@ -471,7 +454,7 @@ mod tests {
                 self.0.take()
             }
         }
-        let backend = fixture();
+        let (_dir, backend) = fixture();
         let snapshot = AccountLimits {
             session: Some(crate::llm::limits::LimitWindow {
                 used_percent: 100.0,
@@ -505,7 +488,7 @@ mod tests {
 
     #[tokio::test]
     async fn rotation_cooldown_priority_and_no_retry_on_interruption() {
-        let backend = fixture();
+        let (_dir, backend) = fixture();
         let db = &backend.db;
         let mut attempts = vec![];
         let mut switches = 0;

@@ -44,7 +44,7 @@ fn context_window(item: &Value) -> Option<usize> {
     .filter(|n| (8_000..=10_000_000).contains(n))
 }
 
-pub async fn fetch(state: &crate::Backend) -> Option<Vec<Model>> {
+pub async fn fetch(state: &crate::Engine) -> Option<Vec<Model>> {
     let account = state
         .db
         .accounts()

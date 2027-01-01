@@ -1,5 +1,5 @@
 use crate::{
-    Backend,
+    Engine,
     events::Events,
     llm::{catalog, types},
 };
@@ -87,12 +87,7 @@ pub fn clean(raw: &str) -> Option<String> {
 
 // Generates a short chat title once after a successful first turn. Failures
 // are silent: the chat keeps the fallback title derived from its first message.
-pub async fn generate(
-    state: &Backend,
-    app: &tauri::AppHandle,
-    session: &str,
-    model: &catalog::Model,
-) {
+pub async fn generate(state: &Engine, session: &str, model: &catalog::Model) {
     if !state.db.claim_title_generation(session).unwrap_or(false) {
         return;
     }
@@ -114,7 +109,7 @@ pub async fn generate(
         types::message("user", &source),
     ];
     let events = Events {
-        app: app.clone(),
+        sink: state.events.clone(),
         session: session.to_owned(),
         run: format!("title:{session}"),
         task: None,

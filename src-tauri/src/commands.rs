@@ -1,180 +1,77 @@
-use crate::{
-    Backend,
-    attachments::{self, Attachment, Store},
-    auth::oauth,
-    db::{self, Account},
-    error::{Result, err},
-    events::Events,
-    llm::{catalog, types},
-    tools::access::{Access, Decision},
+use burmalda_core::{
+    Access, Account, Attachment, Command, Decision, Engine, GitDiff, GitStatus, ImportResult,
+    McpImportResult, Message, Model, Result, ServerInput, ServerView, Settings, UndoInfo,
+    UndoResult, err,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
-use tokio_util::sync::CancellationToken;
+use serde_json::Value;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub fn accounts_list(state: State<Backend>) -> Result<Vec<Account>> {
-    state.db.accounts()
+pub fn accounts_list(state: State<'_, Arc<Engine>>) -> Result<Vec<Account>> {
+    state.accounts_list()
 }
 
 #[tauri::command]
-pub async fn accounts_add_oauth(app: AppHandle, state: State<'_, Backend>) -> Result<String> {
-    sign_in(app, &state, None).await
+pub async fn accounts_add_oauth(state: State<'_, Arc<Engine>>) -> Result<String> {
+    state.accounts_add_oauth().await
 }
+
 #[tauri::command]
-pub async fn accounts_relogin(
-    app: AppHandle,
-    state: State<'_, Backend>,
-    id: String,
-) -> Result<String> {
-    sign_in(app, &state, Some(id)).await
+pub async fn accounts_relogin(state: State<'_, Arc<Engine>>, id: String) -> Result<String> {
+    state.accounts_relogin(id).await
 }
-async fn sign_in(app: AppHandle, state: &Backend, id: Option<String>) -> Result<String> {
-    let pending = oauth::Pending::default();
-    {
-        let mut active = state.login.lock().await;
-        if active.is_some() {
-            return Err(err("Вход уже выполняется"));
-        }
-        *active = Some(pending.clone());
-    }
-    let result = oauth::login(&app, &state.client, &pending).await;
-    let mut active = state.login.lock().await;
-    active.take();
-    if pending.cancel.is_cancelled() {
-        return Err(crate::error::Error::Cancelled);
-    }
-    let grant = result?;
-    if let Some(id) = id {
-        state.db.update_grant(&id, &grant, None)?;
-    } else {
-        state.db.save_login(&grant)?;
-    }
-    let _ = app.emit("accounts-changed", ());
-    Ok(grant.email)
-}
+
 #[tauri::command]
-pub async fn reopen_oauth(app: AppHandle, state: State<'_, Backend>) -> Result<()> {
-    let pending = state
-        .login
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| err("Вход завершён"))?;
-    pending.open(&app).await
+pub async fn reopen_oauth(state: State<'_, Arc<Engine>>) -> Result<()> {
+    state.reopen_oauth().await
 }
+
 #[tauri::command]
-pub fn accounts_remove(app: AppHandle, state: State<Backend>, id: String) -> Result<()> {
-    state
-        .db
-        .conn()?
-        .execute("DELETE FROM accounts WHERE id=?", [id])?;
-    let _ = app.emit("accounts-changed", ());
-    Ok(())
+pub fn accounts_remove(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
+    state.accounts_remove(id)
 }
+
 #[tauri::command]
-pub fn accounts_move(
-    app: AppHandle,
-    state: State<Backend>,
-    id: String,
-    priority: usize,
-) -> Result<()> {
-    state.db.reorder(&id, priority)?;
-    let _ = app.emit("accounts-changed", ());
-    Ok(())
+pub fn accounts_move(state: State<'_, Arc<Engine>>, id: String, priority: usize) -> Result<()> {
+    state.accounts_move(id, priority)
 }
+
 #[tauri::command]
 pub fn accounts_set_enabled(
-    app: AppHandle,
-    state: State<Backend>,
+    state: State<'_, Arc<Engine>>,
     id: String,
     enabled: bool,
 ) -> Result<()> {
-    state.db.conn()?.execute(
-        "UPDATE accounts SET enabled=? WHERE id=?",
-        rusqlite::params![enabled, id],
-    )?;
-    let _ = app.emit("accounts-changed", ());
-    Ok(())
-}
-#[tauri::command]
-pub async fn limits_refresh(
-    app: AppHandle,
-    state: State<'_, Backend>,
-    id: Option<String>,
-) -> Result<()> {
-    let accounts = state.db.accounts()?;
-    let targets: Vec<Account> = match id {
-        Some(id) => accounts.into_iter().filter(|a| a.id == id).collect(),
-        None => accounts
-            .into_iter()
-            .filter(|a| a.enabled && a.status == "ok")
-            .collect(),
-    };
-    if targets.is_empty() {
-        return Err(err("Нет доступных аккаунтов для получения лимитов"));
-    }
-    let mut updated = 0;
-    let mut last_error = String::new();
-    for account in targets {
-        match state.refresh_limits(&account.id).await {
-            Ok(_) => updated += 1,
-            Err(e) => last_error = e.to_string(),
-        }
-    }
-    if updated == 0 {
-        return Err(err(if last_error.is_empty() {
-            "Не удалось получить лимиты аккаунтов".into()
-        } else {
-            last_error
-        }));
-    }
-    let _ = app.emit("limits-changed", ());
-    Ok(())
+    state.accounts_set_enabled(id, enabled)
 }
 
 #[tauri::command]
-pub async fn cancel_oauth(state: State<'_, Backend>) -> Result<()> {
-    if let Some(c) = state.login.lock().await.as_ref() {
-        c.cancel.cancel()
-    }
-    Ok(())
+pub async fn limits_refresh(state: State<'_, Arc<Engine>>, id: Option<String>) -> Result<()> {
+    state.limits_refresh(id).await
 }
 
 #[tauri::command]
-pub async fn models(state: State<'_, Backend>, remote: bool) -> Result<Vec<catalog::Model>> {
-    if !remote {
-        return Ok(catalog::fallback());
-    }
-    let models = catalog::fetch(&state)
-        .await
-        .unwrap_or_else(catalog::fallback);
-    *state.catalog.lock().await = models.clone();
-    Ok(models)
+pub async fn cancel_oauth(state: State<'_, Arc<Engine>>) -> Result<()> {
+    state.cancel_oauth().await
+}
+
+#[tauri::command]
+pub async fn models(state: State<'_, Arc<Engine>>, remote: bool) -> Result<Vec<Model>> {
+    state.models(remote).await
 }
 
 #[tauri::command]
 pub async fn sessions_model(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     model: String,
     effort: String,
 ) -> Result<()> {
-    if !catalog::valid_id(&model) || !catalog::valid_effort(&effort) {
-        return Err(err("Некорректная модель или мощность"));
-    }
-    state.db.conn()?.execute(
-        "UPDATE sessions SET model=?,effort=? WHERE id=?",
-        [model, effort, session_id],
-    )?;
-    Ok(())
+    state.sessions_model(session_id, model, effort).await
 }
-
-use serde_json::json;
-use tauri::Manager;
-use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
 pub fn open_link(app: AppHandle, url: String) -> Result<()> {
@@ -191,903 +88,224 @@ pub fn open_link(app: AppHandle, url: String) -> Result<()> {
         .map_err(|_| err("Не удалось открыть ссылку в браузере"))
 }
 
-impl Backend {
-    pub(crate) async fn approve(
-        &self,
-        e: &Events,
-        root: &std::path::Path,
-        name: &str,
-        args: &serde_json::Value,
-        stop: &CancellationToken,
-        catalog: &crate::mcp::Catalog,
-    ) -> bool {
-        let Some(key) = catalog.grant_key(root, name, args) else {
-            return false;
-        };
-        if self
-            .grants
-            .lock()
-            .await
-            .get(&e.session)
-            .is_some_and(|set| set.contains(&key))
-        {
-            return true;
-        }
-        let request = db::id();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.approvals.lock().await.insert(request.clone(), tx);
-        let mut payload = json!({"requestId":request,"root":root,"name":name,"args":args});
-        if let Some(reference) = catalog.reference(name) {
-            payload["mcp"] = reference;
-        }
-        e.emit("approval", payload);
-        let result = tokio::select! { biased; _=stop.cancelled()=>Decision::Deny, answer=rx=>answer.unwrap_or(Decision::Deny) };
-        self.approvals.lock().await.remove(&request);
-        match result {
-            Decision::Allow => true,
-            Decision::Deny => false,
-            Decision::Always => {
-                let mut grants = self.grants.lock().await;
-                if crate::mcp::is_tool(name) && !self.mcp.available(catalog, name) {
-                    return false;
-                }
-                grants.entry(e.session.clone()).or_default().insert(key);
-                true
-            }
-        }
-    }
-    // Emits a question event and waits for the UI modal. A cancelled run, a
-    // closed modal or Stop resolves the wait with a plain tool result.
-    pub(crate) async fn ask(
-        &self,
-        e: &Events,
-        args: &Value,
-        stop: &CancellationToken,
-    ) -> crate::tools::Output {
-        let questions = match crate::agent::question::parse(args) {
-            Ok(questions) => questions,
-            Err(error) => return crate::tools::Output::fail(format!("{error:#}")),
-        };
-        let request = db::id();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.questions.lock().await.insert(
-            request.clone(),
-            crate::agent::question::Pending {
-                questions: questions.clone(),
-                tx,
-            },
-        );
-        e.emit(
-            "question",
-            json!({"requestId": request, "questions": questions}),
-        );
-        let result = tokio::select! {
-            biased;
-            _ = stop.cancelled() => None,
-            answer = rx => answer.ok().flatten(),
-        };
-        self.questions.lock().await.remove(&request);
-        match result {
-            Some(output) => crate::tools::Output {
-                output,
-                ..Default::default()
-            },
-            None => crate::tools::Output {
-                output: "Пользователь не ответил на вопрос (вопрос отменён).".into(),
-                ..Default::default()
-            },
-        }
-    }
-}
 #[tauri::command]
 pub async fn approve_command(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     request_id: String,
     decision: Decision,
 ) -> Result<()> {
-    if let Some(tx) = state.approvals.lock().await.remove(&request_id) {
-        let _ = tx.send(decision);
-    }
-    Ok(())
+    state.approve_command(request_id, decision).await
 }
 
 #[tauri::command]
 pub async fn answer_question(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     request_id: String,
     answers: Option<Value>,
 ) -> Result<()> {
-    crate::agent::question::answer(&state.questions, &request_id, answers).await
+    state.answer_question(request_id, answers).await
 }
 
 #[tauri::command]
 pub async fn workspace_pick(
     app: AppHandle,
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
 ) -> Result<Option<serde_json::Value>> {
     let Some(folder) = app.dialog().file().blocking_pick_folder() else {
         return Ok(None);
     };
     let root = dunce::canonicalize(folder.into_path().map_err(|_| err("Некорректный путь"))?)?;
-    Ok(Some(state.db.workspace(&root)?))
+    Ok(Some(state.add_workspace_path(&root)?))
 }
 
-use serde_json::Value;
 #[tauri::command]
-pub fn workspace_add(state: State<Backend>, path: String) -> Result<Value> {
-    state.db.workspace(std::path::Path::new(&path))
+pub fn workspace_add(state: State<'_, Arc<Engine>>, path: String) -> Result<Value> {
+    state.workspace_add(path)
 }
+
 #[tauri::command]
-pub fn workspace_list(state: State<Backend>) -> Result<Vec<Value>> {
-    state.db.workspaces()
+pub fn workspace_list(state: State<'_, Arc<Engine>>) -> Result<Vec<Value>> {
+    state.workspace_list()
 }
+
 #[tauri::command]
-pub fn sessions_list(state: State<Backend>) -> Result<Vec<Value>> {
-    state.db.sessions()
+pub fn sessions_list(state: State<'_, Arc<Engine>>) -> Result<Vec<Value>> {
+    state.sessions_list()
 }
+
 #[tauri::command]
-pub fn sessions_search(state: State<Backend>, query: String) -> Result<Vec<Value>> {
-    state.db.search(&query)
+pub fn sessions_search(state: State<'_, Arc<Engine>>, query: String) -> Result<Vec<Value>> {
+    state.sessions_search(query)
 }
+
 #[tauri::command]
-pub fn sessions_create(state: State<Backend>, workspace_id: Option<String>) -> Result<String> {
-    state.db.create(workspace_id.as_deref())
+pub fn sessions_create(
+    state: State<'_, Arc<Engine>>,
+    workspace_id: Option<String>,
+) -> Result<String> {
+    state.sessions_create(workspace_id)
 }
+
 #[tauri::command]
 pub async fn sessions_access(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     access: Access,
 ) -> Result<()> {
-    let runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("Остановите генерацию перед сменой доступа"));
-    }
-    if state.db.conn()?.execute(
-        "UPDATE sessions SET access=? WHERE id=?",
-        [access.as_str(), &session_id],
-    )? == 0
-    {
-        return Err(err("Чат не найден"));
-    }
-    state.grants.lock().await.remove(&session_id);
-    Ok(())
+    state.sessions_access(session_id, access).await
 }
+
 #[tauri::command]
 pub async fn sessions_workspace(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     workspace_id: Option<String>,
 ) -> Result<()> {
-    let runs = state.runs.lock().await;
-    if runs.values().any(|(s, _)| s == &session_id) {
-        return Err(err("Остановите генерацию перед сменой папки"));
-    }
-    let workspace_id = match workspace_id {
-        Some(id) => id,
-        None => state.db.default_workspace_id()?,
-    };
-    if state.db.conn()?.execute(
-        "UPDATE sessions SET workspace_id=? WHERE id=?",
-        rusqlite::params![workspace_id, session_id],
-    )? == 0
-    {
-        return Err(err("Чат не найден"));
-    }
-    state.grants.lock().await.remove(&session_id);
-    Ok(())
+    state.sessions_workspace(session_id, workspace_id).await
 }
+
 #[tauri::command]
-pub fn sessions_rename(state: State<Backend>, session_id: String, title: String) -> Result<()> {
-    if title.trim().is_empty() {
-        return Err(err("Введите название чата"));
-    }
-    state.db.conn()?.execute(
-        "UPDATE sessions SET title=?,title_locked=1,title_ready=1 WHERE id=?",
-        [title.trim(), &session_id],
-    )?;
-    Ok(())
+pub fn sessions_rename(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    title: String,
+) -> Result<()> {
+    state.sessions_rename(session_id, title)
 }
+
 #[tauri::command]
 pub async fn sessions_fork(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     message_id: Option<String>,
 ) -> Result<String> {
-    let runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
-    }
-    state
-        .db
-        .fork(&session_id, message_id.as_deref(), &state.attachments)
+    state.sessions_fork(session_id, message_id).await
 }
+
 #[tauri::command]
-pub async fn sessions_delete(state: State<'_, Backend>, session_id: String) -> Result<()> {
-    let runs = state.runs.lock().await;
-    if runs.values().any(|(s, _)| s == &session_id) {
-        return Err(err("Сначала остановите генерацию"));
-    }
-    state.browsers.close(&session_id).await;
-    state.browsers.cleanup(&session_id);
-    let files = state.db.files_for_session(&session_id)?;
-    state
-        .db
-        .conn()?
-        .execute("DELETE FROM sessions WHERE id=?", [&session_id])?;
-    for file in files {
-        state.attachments.remove_file(&file);
-    }
-    // Unsent uploads of this chat are no longer reachable from any message.
-    let pending: Vec<Attachment> = {
-        let mut map = state.pending.lock().await;
-        let ids: Vec<String> = map
-            .iter()
-            .filter(|(_, (owner, _))| owner == &session_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.iter()
-            .filter_map(|id| map.remove(id).map(|(_, a)| a))
-            .collect()
-    };
-    for a in pending {
-        state.attachments.remove_id(&a.id);
-    }
-    state.grants.lock().await.remove(&session_id);
-    Ok(())
+pub async fn sessions_delete(state: State<'_, Arc<Engine>>, session_id: String) -> Result<()> {
+    state.sessions_delete(session_id).await
 }
+
 #[tauri::command]
 pub async fn sessions_messages(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
-) -> Result<Vec<db::Message>> {
-    state.db.messages(&session_id)
+) -> Result<Vec<Message>> {
+    state.sessions_messages(session_id).await
 }
+
 #[tauri::command]
-pub fn todos_list(state: State<Backend>, session_id: String) -> Result<Vec<Value>> {
-    state.db.todos(&session_id)
+pub fn todos_list(state: State<'_, Arc<Engine>>, session_id: String) -> Result<Vec<Value>> {
+    state.todos_list(session_id)
 }
+
 #[tauri::command]
-pub fn context_get(state: State<Backend>, session_id: String) -> Result<Value> {
-    state.db.context_state(&session_id)
+pub fn context_get(state: State<'_, Arc<Engine>>, session_id: String) -> Result<Value> {
+    state.context_get(session_id)
 }
+
 #[tauri::command]
-pub fn commands_list(
-    state: State<Backend>,
-    session_id: String,
-) -> Result<Vec<crate::agent::slash::Command>> {
-    let (root, _) = state.db.root(&session_id)?;
-    Ok(crate::agent::slash::Command::load(&root))
+pub fn commands_list(state: State<'_, Arc<Engine>>, session_id: String) -> Result<Vec<Command>> {
+    state.commands_list(session_id)
 }
+
 #[tauri::command]
 pub fn commands_expand(
-    state: State<Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     name: String,
     arguments: String,
 ) -> Result<String> {
-    let (root, _) = state.db.root(&session_id)?;
-    crate::agent::slash::expand_command(&root, &name, &arguments)
-}
-// File paths for `@` autocomplete. The walk respects .gitignore and runs off
-// the async runtime because a large workspace can take a while to list.
-#[tauri::command]
-pub async fn workspace_files(state: State<'_, Backend>, session_id: String) -> Result<Vec<String>> {
-    let (root, _) = state.db.root(&session_id)?;
-    tokio::task::spawn_blocking(move || crate::agent::mentions::workspace_files(&root))
-        .await
-        .map_err(|_| err("Не удалось получить список файлов"))?
-}
-#[tauri::command]
-pub fn settings_get(state: State<Backend>) -> Result<db::Settings> {
-    state.db.settings()
-}
-#[tauri::command]
-pub fn settings_set(state: State<Backend>, settings: db::Settings) -> Result<()> {
-    state.db.save_settings(&settings)
+    state.commands_expand(session_id, name, arguments)
 }
 
 #[tauri::command]
-pub async fn cancel_run(state: State<'_, Backend>, run_id: String) -> Result<()> {
-    if let Some((_, token)) = state.runs.lock().await.get(&run_id) {
-        token.cancel()
-    }
-    Ok(())
-}
-type Runs = std::collections::HashMap<String, (String, CancellationToken)>;
-type RunOptions = crate::agent::runner::Options;
-type Bounds = Vec<crate::agent::compact::Boundary>;
-
-// Builds the model context from already sent messages. Callers hold the runs lock
-// and push the new user message afterwards so it is never duplicated.
-async fn prepare(
-    state: &Backend,
-    session_id: &str,
-    model: &str,
-) -> Result<(std::path::PathBuf, bool, RunOptions, Vec<Value>, Bounds)> {
-    let info = state
-        .catalog
-        .lock()
-        .await
-        .iter()
-        .find(|m| m.id == model)
-        .cloned()
-        .unwrap_or_else(|| catalog::Model::fallback(model));
-    let (root, default_workspace) = state.db.root(session_id)?;
-    let (effort, access): (String, String) = state.db.conn()?.query_row(
-        "SELECT effort,access FROM sessions WHERE id=?",
-        [session_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let options = RunOptions {
-        effort: info.effort(&effort),
-        access: Access::from_db(&access),
-        model: info,
-    };
-    let (input, bounds) = state.db.context(session_id, &state.attachments)?;
-    Ok((root, default_workspace, options, input, bounds))
-}
-
-// Appends the new user message to the model input and tracks its stored seq so
-// a later compaction can replace it with a summary.
-fn push_user(
-    state: &Backend,
-    input: &mut Vec<Value>,
-    bounds: &mut Bounds,
-    parts: &[Value],
-    seq: Option<i64>,
-) {
-    let start = input.len();
-    input.push(types::user_input(parts, |id| {
-        state.attachments.read_data_url(id).ok()
-    }));
-    bounds.push(crate::agent::compact::Boundary {
-        start,
-        seq,
-        user: true,
-    });
-}
-
-struct Started {
-    run_id: String,
-    message_id: String,
-    model: String,
-    events: Events,
-    token: CancellationToken,
-    root: std::path::PathBuf,
-    default_workspace: bool,
-    options: RunOptions,
-    input: Vec<Value>,
-    bounds: Bounds,
-}
-
-struct Launch {
+pub async fn workspace_files(
+    state: State<'_, Arc<Engine>>,
     session_id: String,
-    message_id: String,
-    model: String,
-    root: std::path::PathBuf,
-    default_workspace: bool,
-    options: RunOptions,
-    input: Vec<Value>,
-    bounds: Bounds,
+) -> Result<Vec<String>> {
+    state.workspace_files(session_id).await
 }
 
-fn register(app: &AppHandle, runs: &mut Runs, turn: Launch) -> Started {
-    let Launch {
-        session_id,
-        message_id,
-        model,
-        root,
-        default_workspace,
-        options,
-        input,
-        bounds,
-    } = turn;
-    let run_id = db::id();
-    let token = CancellationToken::new();
-    runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
-    Started {
-        events: Events {
-            app: app.clone(),
-            session: session_id,
-            run: run_id.clone(),
-            task: None,
-        },
-        run_id,
-        message_id,
-        model,
-        token,
-        root,
-        default_workspace,
-        options,
-        input,
-        bounds,
-    }
+#[tauri::command]
+pub fn settings_get(state: State<'_, Arc<Engine>>) -> Result<Settings> {
+    state.settings_get()
 }
 
-fn launch(started: Started) {
-    let Started {
-        run_id,
-        message_id,
-        model,
-        events: e,
-        token: stop,
-        root,
-        default_workspace,
-        options,
-        input,
-        bounds,
-    } = started;
-    e.emit(
-        "run_started",
-        json!({"runId": run_id, "messageId": message_id, "model": model}),
-    );
-    tauri::async_runtime::spawn(async move {
-        let state = e.app.state::<Backend>();
-        let result = crate::agent::runner::run(
-            &state,
-            &e,
-            &root,
-            default_workspace,
-            &options,
-            input,
-            bounds,
-            &stop,
-        )
-        .await;
-        // The agent browser lives for one turn only: close it and remove its
-        // temporary profile and downloads before the turn is reported finished.
-        state.browsers.close(&e.session).await;
-        state.browsers.cleanup(&e.session);
-        let payload = match &result {
-            Ok(()) => json!({"runId": run_id, "status": "ok"}),
-            Err(crate::error::Error::Cancelled) => {
-                json!({"runId": run_id, "status": "cancelled"})
-            }
-            Err(err) => json!({"runId": run_id, "status": "error", "error": err.to_string()}),
-        };
-        if let Err(reason) = result.as_ref() {
-            let _ = state.db.append(
-                &e.session,
-                "assistant",
-                &[json!({"type":"error","text":reason.to_string()})],
-                &model,
-            );
-        }
-        let title_job = result
-            .is_ok()
-            .then(|| (e.app.clone(), e.session.clone(), options.model.clone()));
-        // Remove the finished run and, after a successful turn, promote the
-        // oldest queued message while still holding the runs lock. A stop or an
-        // error leaves the queue untouched for manual send, edit or delete.
-        let mut runs = state.runs.lock().await;
-        runs.remove(&run_id);
-        let next = if result.is_ok() {
-            promote_next(&e.app, &state, &e.session, &mut runs)
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        drop(runs);
-        e.emit("run_finished", payload);
-        if let Some((app, session, model)) = title_job {
-            tauri::async_runtime::spawn(async move {
-                let state = app.state::<Backend>();
-                crate::agent::title::generate(&state, &app, &session, &model).await;
-            });
-        }
-        if let Some(started) = next {
-            launch(started)
-        }
-    });
+#[tauri::command]
+pub fn settings_set(state: State<'_, Arc<Engine>>, settings: Settings) -> Result<()> {
+    state.settings_set(settings)
 }
 
-async fn promote_next(
-    app: &AppHandle,
-    state: &Backend,
-    session_id: &str,
-    runs: &mut Runs,
-) -> Result<Option<Started>> {
-    let queued = state.db.queued(session_id)?;
-    let Some(item) = queued.into_iter().next() else {
-        return Ok(None);
-    };
-    let model = item
-        .model
-        .filter(|m| catalog::valid_id(m))
-        .ok_or_else(|| err("Модель сообщения недоступна"))?;
-    let (root, default_workspace, options, mut input, mut bounds) =
-        prepare(state, session_id, &model).await?;
-    if !state.db.mark_sent(session_id, &item.id)? {
-        return Ok(None);
-    }
-    let seq = state.db.message_seq(&item.id)?;
-    push_user(state, &mut input, &mut bounds, &item.parts, seq);
-    Ok(Some(register(
-        app,
-        runs,
-        Launch {
-            session_id: session_id.to_owned(),
-            message_id: item.id,
-            model,
-            root,
-            default_workspace,
-            options,
-            input,
-            bounds,
-        },
-    )))
-}
-
-fn image_part(a: &Attachment) -> Value {
-    json!({
-        "type": "image",
-        "attachmentId": a.id,
-        "name": a.name,
-        "mediaType": a.media_type,
-        "width": a.width,
-        "height": a.height,
-        "size": a.size,
-    })
-}
-
-fn user_parts(text: &str, files: &[Attachment]) -> Vec<Value> {
-    let mut parts = vec![];
-    if !text.trim().is_empty() {
-        parts.push(json!({"type":"text","text":text}));
-    }
-    parts.extend(files.iter().map(image_part));
-    parts
+#[tauri::command]
+pub async fn cancel_run(state: State<'_, Arc<Engine>>, run_id: String) -> Result<()> {
+    state.cancel_run(run_id).await
 }
 
 #[tauri::command]
 pub async fn send_message(
-    app: AppHandle,
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     message_id: String,
     text: String,
     model: String,
     attachments: Option<Vec<String>>,
 ) -> Result<Value> {
-    let ids = attachments.unwrap_or_default();
-    if !catalog::valid_id(&model) || (text.trim().is_empty() && ids.is_empty()) {
-        return Err(err(
-            "Выберите модель и введите сообщение или прикрепите изображение",
-        ));
-    }
-    let (root, _) = state.db.root(&session_id)?;
-    // Mentioned files are read once when the message is sent and stored as
-    // `file` parts, so queued messages keep the same snapshot of their context.
-    let mentioned = crate::agent::mentions::file_parts(&root, &text);
-    let mut runs = state.runs.lock().await;
-    let busy =
-        runs.values().any(|(id, _)| id == &session_id) || !state.db.queued(&session_id)?.is_empty();
-    let files = state.take_pending(&session_id, &ids).await?;
-    let mut parts = user_parts(&text, &files);
-    parts.extend(mentioned);
-    if busy {
-        if let Err(e) =
-            state
-                .db
-                .append_message(&message_id, &session_id, "user", &parts, &model, "queued")
-        {
-            state.restore_pending(&session_id, files).await;
-            return Err(e);
-        }
-        return Ok(json!({"messageId": message_id, "status": "queued"}));
-    }
-    let (root, default_workspace, options, mut input, mut bounds) =
-        match prepare(&state, &session_id, &model).await {
-            Ok(prepared) => prepared,
-            Err(e) => {
-                state.restore_pending(&session_id, files).await;
-                return Err(e);
-            }
-        };
-    let start = input.len();
-    input.push(types::user_input(&parts, |id| {
-        state.attachments.read_data_url(id).ok()
-    }));
-    if let Err(e) =
-        state
-            .db
-            .append_message(&message_id, &session_id, "user", &parts, &model, "sent")
-    {
-        state.restore_pending(&session_id, files).await;
-        return Err(e);
-    }
-    let seq = state.db.message_seq(&message_id)?;
-    bounds.push(crate::agent::compact::Boundary {
-        start,
-        seq,
-        user: true,
-    });
-    let started = register(
-        &app,
-        &mut runs,
-        Launch {
-            session_id,
-            message_id: message_id.clone(),
-            model,
-            root,
-            default_workspace,
-            options,
-            input,
-            bounds,
-        },
-    );
-    let run_id = started.run_id.clone();
-    drop(runs);
-    launch(started);
-    Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+    state
+        .send_message(session_id, message_id, text, model, attachments)
+        .await
 }
 
-// Manual `/compact`: summarizes the old part of the chat with the current model
-// without generating a chat reply. The turn is registered in `runs` so new
-// messages are queued and a second compaction cannot start concurrently.
 #[tauri::command]
 pub async fn compact_session(
-    app: AppHandle,
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     model: String,
 ) -> Result<Value> {
-    if !catalog::valid_id(&model) {
-        return Err(err("Выберите модель и введите сообщение"));
-    }
-    let mut runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
-    }
-    let (root, default_workspace, options, mut input, mut bounds) =
-        prepare(&state, &session_id, &model).await?;
-    let run_id = db::id();
-    let token = CancellationToken::new();
-    runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
-    drop(runs);
-    let events = Events {
-        app: app.clone(),
-        session: session_id.clone(),
-        run: run_id.clone(),
-        task: None,
-    };
-    let developer = crate::agent::runner::developer_prompt(&root, default_workspace, &options);
-    input.insert(0, types::message("developer", &developer));
-    for bound in &mut bounds {
-        bound.start += 1;
-    }
-    let limit = options.model.context_window.max(1);
-    let mut compacted = state.db.compacted(&session_id);
-    let outcome = crate::agent::runner::compact_now(
-        &state,
-        &events,
-        &options,
-        &token,
-        &mut input,
-        &mut bounds,
-        limit,
-        false,
-        &mut compacted,
-    )
-    .await;
-    state.runs.lock().await.remove(&run_id);
-    match outcome? {
-        crate::agent::runner::CompactOutcome::Compacted(tokens) => {
-            Ok(json!({"status": "compacted", "tokens": tokens}))
-        }
-        crate::agent::runner::CompactOutcome::Skipped => {
-            Err(err("Недостаточно истории для сжатия контекста"))
-        }
-        crate::agent::runner::CompactOutcome::Failed(reason) => Err(err(reason)),
-    }
+    state.compact_session(session_id, model).await
 }
 
 #[tauri::command]
-pub fn undo_info(state: State<Backend>, session_id: String) -> Result<crate::undo::UndoInfo> {
-    crate::undo::info(&state.db, &session_id)
+pub fn undo_info(state: State<'_, Arc<Engine>>, session_id: String) -> Result<UndoInfo> {
+    state.undo_info(session_id)
 }
 
-// Reverts files changed by the latest assistant turn. The runs lock keeps a
-// new turn from starting between the snapshot check and the restore.
 #[tauri::command]
 pub async fn undo_turn(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     run_id: Option<String>,
-) -> Result<crate::undo::UndoResult> {
-    let runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
-    }
-    crate::undo::apply(&state.db, &session_id, run_id.as_deref())
+) -> Result<UndoResult> {
+    state.undo_turn(session_id, run_id).await
 }
 
 #[tauri::command]
 pub async fn queue_send(
-    app: AppHandle,
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     message_id: String,
 ) -> Result<Value> {
-    let mut runs = state.runs.lock().await;
-    if runs.values().any(|(id, _)| id == &session_id) {
-        return Err(err("Дождитесь окончания текущего ответа"));
-    }
-    let queued = state.db.queued(&session_id)?;
-    let Some(item) = queued.into_iter().find(|q| q.id == message_id) else {
-        return Err(err("Сообщение уже отправлено или удалено"));
-    };
-    let model = item
-        .model
-        .filter(|m| catalog::valid_id(m))
-        .ok_or_else(|| err("Модель сообщения недоступна"))?;
-    let (root, default_workspace, options, mut input, mut bounds) =
-        prepare(&state, &session_id, &model).await?;
-    if !state.db.mark_sent(&session_id, &message_id)? {
-        return Err(err("Сообщение уже отправлено или удалено"));
-    }
-    let seq = state.db.message_seq(&message_id)?;
-    push_user(&state, &mut input, &mut bounds, &item.parts, seq);
-    let started = register(
-        &app,
-        &mut runs,
-        Launch {
-            session_id,
-            message_id: message_id.clone(),
-            model,
-            root,
-            default_workspace,
-            options,
-            input,
-            bounds,
-        },
-    );
-    let run_id = started.run_id.clone();
-    drop(runs);
-    launch(started);
-    Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+    state.queue_send(session_id, message_id).await
 }
 
 #[tauri::command]
 pub async fn queue_delete(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     message_id: String,
 ) -> Result<()> {
-    let _runs = state.runs.lock().await;
-    let files = state.db.files_for_message(&message_id)?;
-    if !state.db.delete_queued(&session_id, &message_id)? {
-        return Err(err("Сообщение уже отправлено или удалено"));
-    }
-    for file in files {
-        state.attachments.remove_file(&file);
-    }
-    Ok(())
+    state.queue_delete(session_id, message_id).await
 }
 
 #[tauri::command]
 pub async fn queue_edit(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     message_id: String,
     text: String,
 ) -> Result<()> {
-    let _runs = state.runs.lock().await;
-    if text.trim().is_empty() {
-        return Err(err("Введите сообщение"));
-    }
-    if !state
-        .db
-        .edit_queued(&session_id, &message_id, text.trim())?
-    {
-        return Err(err("Сообщение уже отправлено или удалено"));
-    }
-    Ok(())
-}
-
-impl Backend {
-    async fn take_pending(&self, session_id: &str, ids: &[String]) -> Result<Vec<Attachment>> {
-        if ids.is_empty() {
-            return Ok(vec![]);
-        }
-        if ids.len() > attachments::MAX_PER_MESSAGE {
-            return Err(err(
-                "К одному сообщению можно прикрепить не больше 8 изображений",
-            ));
-        }
-        let mut pending = self.pending.lock().await;
-        let mut seen = std::collections::HashSet::new();
-        for id in ids {
-            if !seen.insert(id.as_str()) {
-                return Err(err("Вложение уже добавлено"));
-            }
-            let Some(entry) = pending.get(id) else {
-                return Err(err("Вложение не найдено. Прикрепите изображение заново"));
-            };
-            if entry.0 != session_id {
-                return Err(err("Вложение относится к другому чату"));
-            }
-            if !self.attachments.exists(&entry.1.id, &entry.1.media_type) {
-                return Err(err(
-                    "Файл вложения не найден. Прикрепите изображение заново",
-                ));
-            }
-        }
-        Ok(ids
-            .iter()
-            .filter_map(|id| pending.remove(id).map(|(_, a)| a))
-            .collect())
-    }
-
-    async fn restore_pending(&self, session_id: &str, files: Vec<Attachment>) {
-        if files.is_empty() {
-            return;
-        }
-        let mut pending = self.pending.lock().await;
-        for a in files {
-            pending.insert(a.id.clone(), (session_id.to_owned(), a));
-        }
-    }
-
-    async fn import_attachment(
-        &self,
-        session_id: &str,
-        name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<Attachment> {
-        let full = || err("К одному сообщению можно прикрепить не больше 8 изображений");
-        {
-            let pending = self.pending.lock().await;
-            if pending
-                .values()
-                .filter(|(owner, _)| owner == session_id)
-                .count()
-                >= attachments::MAX_PER_MESSAGE
-            {
-                return Err(full());
-            }
-        }
-        let store: Store = self.attachments.clone();
-        let name = name.to_owned();
-        let added = tokio::task::spawn_blocking(move || store.add(&name, &bytes))
-            .await
-            .map_err(|_| err("Не удалось обработать изображение"))?
-            .map_err(|e| err(format!("{e:#}")))?;
-        let mut pending = self.pending.lock().await;
-        let exists = self.db.conn().and_then(|db| {
-            Ok(db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)",
-                [session_id],
-                |row| row.get::<_, bool>(0),
-            )?)
-        });
-        if !matches!(exists, Ok(true)) {
-            self.attachments.remove_id(&added.id);
-            return Err(exists.err().unwrap_or_else(|| err("Чат уже удалён")));
-        }
-        if pending
-            .values()
-            .filter(|(owner, _)| owner == session_id)
-            .count()
-            >= attachments::MAX_PER_MESSAGE
-        {
-            drop(pending);
-            self.attachments.remove_id(&added.id);
-            return Err(full());
-        }
-        pending.insert(added.id.clone(), (session_id.to_owned(), added.clone()));
-        Ok(added)
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportResult {
-    added: Vec<Attachment>,
-    errors: Vec<String>,
+    state.queue_edit(session_id, message_id, text).await
 }
 
 #[tauri::command]
@@ -1112,86 +330,168 @@ pub async fn attachments_pick(app: AppHandle) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-fn read_source(path: &str) -> std::result::Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|_| "Не удалось открыть файл".to_owned())?;
-    if !meta.is_file() {
-        return Err("Это не файл".into());
-    }
-    if meta.len() > attachments::MAX_SOURCE_BYTES {
-        return Err("Файл больше 20 МБ".into());
-    }
-    std::fs::read(path).map_err(|_| "Не удалось прочитать файл".to_owned())
-}
-
 #[tauri::command]
 pub async fn attachments_add_files(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     paths: Vec<String>,
 ) -> Result<ImportResult> {
-    let mut result = ImportResult {
-        added: vec![],
-        errors: vec![],
-    };
-    for path in paths {
-        let name = attachments::name_from_path(&path);
-        let source_path = path.clone();
-        let read = tokio::task::spawn_blocking(move || read_source(&source_path))
-            .await
-            .map_err(|_| err("Не удалось прочитать файл"))?;
-        let bytes = match read {
-            Ok(bytes) => bytes,
-            Err(reason) => {
-                result.errors.push(format!("{name}: {reason}"));
-                continue;
-            }
-        };
-        match state.import_attachment(&session_id, &name, bytes).await {
-            Ok(added) => result.added.push(added),
-            Err(e) => result.errors.push(format!("{name}: {e}")),
-        }
-    }
-    Ok(result)
+    state.attachments_add_files(session_id, paths).await
 }
 
 #[tauri::command]
 pub async fn attachments_add_bytes(
-    state: State<'_, Backend>,
+    state: State<'_, Arc<Engine>>,
     session_id: String,
     name: String,
     data_base64: String,
 ) -> Result<Attachment> {
-    let raw = data_base64
-        .split_once(',')
-        .map(|(_, body)| body)
-        .unwrap_or(&data_base64);
-    if raw.len() > 30 * 1024 * 1024 {
-        return Err(err("Файл больше 20 МБ"));
-    }
-    let bytes = STANDARD
-        .decode(raw)
-        .map_err(|_| err("Некорректные данные изображения"))?;
     state
-        .import_attachment(&session_id, &attachments::clean_name(&name), bytes)
+        .attachments_add_bytes(session_id, name, data_base64)
         .await
 }
 
 #[tauri::command]
-pub async fn attachments_remove(state: State<'_, Backend>, id: String) -> Result<()> {
-    let removed = state.pending.lock().await.remove(&id);
-    if removed.is_some() {
-        let store = state.attachments.clone();
-        let key = id.clone();
-        let _ = tokio::task::spawn_blocking(move || store.remove_id(&key)).await;
-    }
-    Ok(())
+pub async fn attachments_remove(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
+    state.attachments_remove(id).await
 }
 
 #[tauri::command]
-pub async fn attachment_data(state: State<'_, Backend>, id: String) -> Result<String> {
-    let store = state.attachments.clone();
-    tokio::task::spawn_blocking(move || store.read_data_url(&id))
-        .await
-        .map_err(|_| err("Не удалось прочитать вложение"))?
-        .map_err(|e| err(format!("{e:#}")))
+pub async fn attachment_data(state: State<'_, Arc<Engine>>, id: String) -> Result<String> {
+    state.attachment_data(id).await
+}
+
+#[tauri::command]
+pub async fn git_status(state: State<'_, Arc<Engine>>, session_id: String) -> Result<GitStatus> {
+    state.git_status(session_id).await
+}
+
+#[tauri::command]
+pub async fn git_diff(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    path: String,
+    staged: bool,
+) -> Result<GitDiff> {
+    state.git_diff(session_id, path, staged).await
+}
+
+#[tauri::command]
+pub async fn git_stage(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    paths: Vec<String>,
+) -> Result<GitStatus> {
+    state.git_stage(session_id, paths).await
+}
+
+#[tauri::command]
+pub async fn git_unstage(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    paths: Vec<String>,
+) -> Result<GitStatus> {
+    state.git_unstage(session_id, paths).await
+}
+
+#[tauri::command]
+pub async fn git_branch_create(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    name: String,
+) -> Result<GitStatus> {
+    state.git_branch_create(session_id, name).await
+}
+
+#[tauri::command]
+pub async fn git_branch_switch(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    name: String,
+) -> Result<GitStatus> {
+    state.git_branch_switch(session_id, name).await
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+    message: String,
+) -> Result<GitStatus> {
+    state.git_commit(session_id, message).await
+}
+
+#[tauri::command]
+pub async fn git_push(state: State<'_, Arc<Engine>>, session_id: String) -> Result<GitStatus> {
+    state.git_push(session_id).await
+}
+
+#[tauri::command]
+pub async fn git_suggest_message(
+    state: State<'_, Arc<Engine>>,
+    session_id: String,
+) -> Result<String> {
+    state.git_suggest_message(session_id).await
+}
+
+#[tauri::command]
+pub async fn mcp_servers_list(state: State<'_, Arc<Engine>>) -> Result<Vec<ServerView>> {
+    state.mcp_servers_list().await
+}
+
+#[tauri::command]
+pub async fn mcp_import(state: State<'_, Arc<Engine>>, json: String) -> Result<McpImportResult> {
+    state.mcp_import(json).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_save(
+    state: State<'_, Arc<Engine>>,
+    input: ServerInput,
+) -> Result<ServerView> {
+    state.mcp_server_save(input).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_set_enabled(
+    state: State<'_, Arc<Engine>>,
+    id: String,
+    enabled: bool,
+) -> Result<ServerView> {
+    state.mcp_server_set_enabled(id, enabled).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_set_tool_enabled(
+    state: State<'_, Arc<Engine>>,
+    id: String,
+    tool: String,
+    enabled: bool,
+) -> Result<ServerView> {
+    state.mcp_server_set_tool_enabled(id, tool, enabled).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_reconnect(state: State<'_, Arc<Engine>>, id: String) -> Result<ServerView> {
+    state.mcp_server_reconnect(id).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_delete(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
+    state.mcp_server_delete(id).await
+}
+
+#[tauri::command]
+pub fn voice_start(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
+    state.voice_start(id)
+}
+
+#[tauri::command]
+pub fn voice_stop(state: State<'_, Arc<Engine>>) {
+    state.voice_stop()
+}
+
+#[tauri::command]
+pub fn voice_cancel(state: State<'_, Arc<Engine>>) {
+    state.voice_cancel()
 }

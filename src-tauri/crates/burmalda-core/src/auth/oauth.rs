@@ -1,4 +1,5 @@
 use super::tokens::{Credentials, Grant};
+use crate::LinkOpener;
 use crate::error::{Error, Result, err};
 use axum::{Router, extract::Query, http::StatusCode, response::Html, routing::get};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -8,7 +9,6 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use tauri_plugin_opener::OpenerExt;
 use tokio::{net::TcpListener, sync::mpsc, time::timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -100,33 +100,31 @@ async fn bind_callback(primary: u16, fallback: u16) -> Result<(TcpListener, Stri
 fn callback_router(state: String, tx: mpsc::Sender<Option<String>>) -> Router {
     Router::new().route("/auth/callback",get(move |Query(query): Query<Callback>| async move {
         if query.state.as_deref() != Some(state.as_str()) {
-            return (StatusCode::BAD_REQUEST, Html("<meta charset=utf-8>Неверный параметр state. Повторите вход из приложения."));
+            return (StatusCode::BAD_REQUEST, Html("<meta charset=utf-8>Неверный параметр state. Вернитесь в Burmalda AI Code."));
         }
         let _ = tx.try_send(query.code);
-        (StatusCode::OK, Html("<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>Burmalda AI Code</title><h2>Можно закрыть вкладку</h2>Вернитесь в Burmalda AI Code для проверки входа."))
+        (StatusCode::OK, Html("<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer><title>Burmalda AI Code</title><h2>Можно закрыть вкладку</h2>Вернитесь в Burmalda AI Code."))
     }))
 }
 
-// The URL and PKCE state never cross the webview boundary.
+// The URL and PKCE state stay private to the login flow.
 #[derive(Clone, Default)]
 pub struct Pending {
     pub cancel: CancellationToken,
     url: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
 }
 impl Pending {
-    pub async fn open(&self, app: &tauri::AppHandle) -> Result<()> {
+    pub async fn open(&self, opener: &dyn LinkOpener) -> Result<()> {
         let guard = self.url.lock().await;
         let url = guard
             .as_ref()
             .filter(|_| !self.cancel.is_cancelled())
             .ok_or_else(|| err("Окно входа уже закрыто или ещё не готово"))?;
-        app.opener()
-            .open_url(url.clone(), None::<&str>)
-            .map_err(|_| err("Не удалось открыть браузер"))
+        opener.open_url(url)
     }
 }
 pub async fn login(
-    app: &tauri::AppHandle,
+    opener: &dyn LinkOpener,
     client: &Client,
     pending: &Pending,
 ) -> Result<Credentials> {
@@ -138,7 +136,7 @@ pub async fn login(
     let (tx, mut rx) = mpsc::channel(1);
     let router = callback_router(state, tx);
     *pending.url.lock().await = Some(url);
-    pending.open(app).await?;
+    pending.open(opener).await?;
     let stop = CancellationToken::new();
     let server =
         axum::serve(listener, router).with_graceful_shutdown(stop.clone().cancelled_owned());
