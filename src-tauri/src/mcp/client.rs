@@ -168,7 +168,7 @@ impl Client {
                     self.diagnostic("Пропущено недопустимое имя инструмента");
                     continue;
                 }
-                t.description = protocol::cut(&self.config.redact(&t.description), 1000);
+                t.description = protocol::cut(&t.description, 1000);
                 if t.input_schema["type"] != "object" {
                     t.input_schema = Value::Null;
                 }

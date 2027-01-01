@@ -59,7 +59,9 @@ fn config_and_storage() {
         )
         .unwrap();
     assert_eq!(count, 0);
-    for s in db.mcp_load().unwrap() {
+    for row in db.mcp_load().unwrap() {
+        assert!(row.error.is_none());
+        let s = row.input;
         if s.id == a.id {
             assert_eq!(s.config.env[0].value, "private-content")
         } else {
@@ -72,8 +74,8 @@ fn config_and_storage() {
     db.mcp_delete(&b.id).unwrap();
     let loaded = db.mcp_load().unwrap();
     assert_eq!(loaded.len(), 1);
-    assert!(loaded[0].enabled);
-    assert_eq!(loaded[0].name, "new");
+    assert!(loaded[0].input.enabled);
+    assert_eq!(loaded[0].input.name, "new");
     for url in [
         "file:///tmp",
         "https://",
@@ -125,14 +127,62 @@ fn config_and_storage() {
     let mut t = stdio().config;
     t.env = vec![pair("a", "b"); 51];
     assert!(t.validate().is_err());
-    db.conn().unwrap().execute("UPDATE mcp_servers SET config=replace(config,json_extract(config,'$.env[0].value'),'!!!')",[]).unwrap();
-    assert!(
-        db.mcp_load()
-            .err()
+}
+
+#[tokio::test]
+async fn bad_rows_remain_deletable_and_do_not_block_healthy_servers() {
+    let url = listen(
+        Router::new()
+            .route("/", post(modern))
+            .with_state(Arc::new(Counts::default())),
+    )
+    .await;
+    let m = manager();
+    let db = &m.0.db;
+    for (name, broken) in [
+        ("bad-json", "{"),
+        ("bad-config", "{}"),
+        (
+            "bad-secret",
+            r#"{"transport":"stdio","command":"node","env":[{"key":"K","value":"!!!"}]}"#,
+        ),
+    ] {
+        let mut bad = stdio();
+        bad.enabled = true;
+        bad.name = name.into();
+        db.mcp_save(&mut bad).unwrap();
+        db.conn()
             .unwrap()
-            .to_string()
-            .contains("расшифровать")
-    );
+            .execute(
+                "UPDATE mcp_servers SET config=? WHERE id=?",
+                [broken, &bad.id],
+            )
+            .unwrap();
+    }
+    let mut good = http(&url);
+    db.mcp_save(&mut good).unwrap();
+    assert_eq!(m.list().unwrap().len(), 4);
+    until(|| m.catalog().schemas.len() == 1).await;
+    for view in m.list().unwrap() {
+        if view.input.id == good.id {
+            assert_eq!(view.status, "ready");
+            continue;
+        }
+        assert_eq!(view.status, "error");
+        assert!(view.input.config.env.is_empty());
+        assert!(view.error.is_some());
+        if view.input.name == "bad-secret" {
+            assert!(view.error.unwrap().contains("расшифровать"));
+        }
+        assert!(
+            m.0.state.lock().unwrap().servers[&view.input.id]
+                .client
+                .is_none()
+        );
+        m.delete(&view.input.id).unwrap();
+    }
+    assert_eq!(db.mcp_load().unwrap().len(), 1);
+    assert_eq!(m.list().unwrap()[0].status, "ready");
 }
 
 fn tool(name: &str) -> Tool {
@@ -284,6 +334,8 @@ async fn stdio_roundtrip_and_lifecycle() {
         pair("EVENTS", events.to_str().unwrap()),
         pair("HEARTBEAT", heart.to_str().unwrap()),
         pair("CHANGE", "yes"),
+        pair("PORT", "3000"),
+        pair("NODE_ENV", "test"),
     ]);
     let m = manager();
     let id = m.change(|_| Ok(input)).unwrap().input.id;
@@ -309,7 +361,24 @@ async fn stdio_roundtrip_and_lifecycle() {
     );
     let catalog = m.catalog();
     let run = |name| m.call(&catalog, name, &args, &stop, true);
-    assert!(run("mcp__local__fail").await.error);
+    let failed = run("mcp__local__fail").await;
+    assert!(failed.error && !failed.output.contains("private-content"));
+    assert!(
+        m.list().unwrap()[0]
+            .tools
+            .iter()
+            .any(|t| t.description == "test on 3000")
+    );
+    let ok = m
+        .call(
+            &catalog,
+            "mcp__local__echo",
+            &json!({"msg":"test on 3000"}),
+            &stop,
+            true,
+        )
+        .await;
+    assert!(!ok.error && ok.output.contains("test on 3000"));
     assert_eq!(
         run("mcp__local__structured").await.output,
         r#"{"count":42}"#

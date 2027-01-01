@@ -142,22 +142,40 @@ impl Transport {
     }
 }
 
+pub struct LoadedServer {
+    pub input: ServerInput,
+    pub error: Option<String>,
+}
+
+fn read_transport(row: &rusqlite::Row<'_>) -> Result<Transport> {
+    let damaged = || err("Повреждены настройки MCP-сервера");
+    let raw: String = row.get(3).map_err(|_| damaged())?;
+    let mut config: Transport = serde_json::from_str(&raw).map_err(|_| damaged())?;
+    config.secrets(false)?;
+    config.validate()?;
+    Ok(config)
+}
+
 impl Db {
-    pub fn mcp_load(&self) -> Result<Vec<ServerInput>> {
+    pub fn mcp_load(&self) -> Result<Vec<LoadedServer>> {
         let db = self.conn()?;
         let mut stmt = db.prepare("SELECT id,name,enabled,config FROM mcp_servers")?;
         let mut rows = stmt.query([])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
-            let mut config: Transport = serde_json::from_str(&row.get::<_, String>(3)?)
-                .map_err(|_| err("Повреждены настройки MCP-сервера"))?;
-            config.secrets(false)?;
-            config.validate()?;
-            result.push(ServerInput {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                enabled: row.get(2)?,
-                config,
+            // Keep the row addressable without exposing a partly decrypted config.
+            let (config, error) = match read_transport(row) {
+                Ok(config) => (config, None),
+                Err(e) => (Transport::default(), Some(e.to_string())),
+            };
+            result.push(LoadedServer {
+                input: ServerInput {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    enabled: row.get(2)?,
+                    config,
+                },
+                error,
             });
         }
         Ok(result)

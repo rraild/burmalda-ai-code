@@ -28,7 +28,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (!ready) process.exit(5)
     const tools = (params.cursor === 'next'
       ? ['image', 'structured', 'slow', 'exit', 'rpc', ...(changed ? ['added'] : [])]
-      : ['echo', 'fail']).map(name => ({ name, inputSchema: { type: 'object' } }))
+      : ['echo', 'fail']).map(name => ({ name, description: 'test on 3000', inputSchema: { type: 'object' } }))
     reply(params.cursor ? { tools } : { tools, nextCursor: 'next' })
     if (CHANGE && params.cursor && !changed) {
       changed = true
@@ -42,7 +42,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   } else if (method === 'tools/call') {
     switch (params.name) {
       case 'echo': return text(JSON.stringify({ args: params.arguments, env: SECRET }))
-      case 'fail': return reply({ isError: true, content: [{ type: 'text', text: 'failure' }] })
+      case 'fail': return reply({ isError: true, content: [{ type: 'text', text: 'failure ' + SECRET }] })
       case 'rpc': return send({ id, error: { code: -32001, message: 'problem ' + SECRET } })
       case 'slow': pending = id; return record('slow')
       case 'exit': return process.exit(17)

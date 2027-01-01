@@ -115,7 +115,7 @@ function Editor({ value, close }: { value: McpInput; close: () => void }) {
             enabled,
             transport,
             command: http ? '' : command,
-            args: http || !args ? [] : args.split('\n'),
+            args: http ? [] : args.split('\n').filter((arg) => arg.trim().length > 0),
             env: http ? [] : env,
             url: http ? url : '',
             headers: http ? headers : [],
@@ -235,17 +235,19 @@ function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
             type="checkbox"
             role="switch"
             checked={s.enabled}
-            disabled={busy}
+            disabled={busy || !s.transport}
             onChange={(e) => void run(setEnabled(s.id, e.target.checked))}
           />
           Включён
         </label>
       </div>
-      <code>
-        {s.transport === 'http'
-          ? 'HTTP · ' + new URL(s.url).host
-          : 'stdio · ' + [s.command, ...s.args].join(' ')}
-      </code>
+      {s.transport && (
+        <code>
+          {s.transport === 'http'
+            ? 'HTTP · ' + new URL(s.url).host
+            : 'stdio · ' + [s.command, ...s.args].join(' ')}
+        </code>
+      )}
       {s.error && (
         <div role="alert" className="failed">
           {s.error}
@@ -281,13 +283,13 @@ function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
       ) : (
         <div className="mcp-line">
           <button
-            disabled={busy || !s.enabled || s.status === 'connecting'}
+            disabled={busy || !s.transport || !s.enabled || s.status === 'connecting'}
             onClick={() => void run(reconnect(s.id))}
           >
             <RefreshCw />
             Переподключить
           </button>
-          <button disabled={busy} onClick={edit}>
+          <button disabled={busy || !s.transport} onClick={edit}>
             <Pencil />
             Изменить
           </button>

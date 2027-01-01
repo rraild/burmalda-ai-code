@@ -56,7 +56,9 @@ impl Drop for Server {
 }
 impl Server {
     fn view(&self) -> ServerView {
-        let status = if !self.input.enabled {
+        let status = if self.input.config.transport.is_empty() {
+            "error"
+        } else if !self.input.enabled {
             "disabled"
         } else if self.error.is_some() {
             "error"
@@ -216,8 +218,8 @@ impl Manager {
     fn ensure_loaded(&self) -> Result<()> {
         let mut state = self.0.state.lock().unwrap();
         if !state.loaded {
-            for input in self.0.db.mcp_load()? {
-                self.install(&mut state, input);
+            for row in self.0.db.mcp_load()? {
+                self.install(&mut state, row.input, row.error);
             }
             state.loaded = true;
             drop(state);
@@ -225,10 +227,9 @@ impl Manager {
         }
         Ok(())
     }
-    fn install(&self, state: &mut Registry, input: ServerInput) {
+    fn install(&self, state: &mut Registry, input: ServerInput, error: Option<String>) {
         let id = input.id.clone();
-        let client = input
-            .enabled
+        let client = (input.enabled && error.is_none())
             .then(|| Client::new(input.config.clone(), self.0.http.clone()));
         state.servers.insert(
             id.clone(),
@@ -236,7 +237,7 @@ impl Manager {
                 input,
                 client: client.clone(),
                 tools: None,
-                error: None,
+                error,
                 warning: None,
             },
         );
@@ -304,7 +305,7 @@ impl Manager {
         let mut input = edit(&state)?;
         self.0.db.mcp_save(&mut input)?;
         let id = input.id.clone();
-        self.install(&mut state, input);
+        self.install(&mut state, input, None);
         state.rebuild();
         let view = state.servers[&id].view();
         drop(state);
@@ -370,7 +371,9 @@ impl Manager {
         match c.call(&route.original, args, stop, CALL).await {
             Ok(result) => {
                 let mut out = protocol::output(result, images);
-                out.output = c.config.redact(&out.output);
+                if out.error {
+                    out.output = c.config.redact(&out.output);
+                }
                 out
             }
             Err(_) if stop.is_cancelled() => Output::fail("Операция отменена"),
