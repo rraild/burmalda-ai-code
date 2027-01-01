@@ -331,7 +331,10 @@ function ImportPanel({ close }: { close: (result?: McpImportResult) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [report, setReport] = useState<McpImportResult>()
-  function change(next: string) {
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [fileName, setFileName] = useState('')
+  function change(next: string, source = '') {
+    setFileName(source)
     setText(next)
     setError('')
     setReport(undefined)
@@ -359,13 +362,19 @@ function ImportPanel({ close }: { close: (result?: McpImportResult) => void }) {
     >
       <h2>Импорт JSON</h2>
       <small>
-        Вставьте конфигурацию с объектом mcpServers или servers. До 100 серверов и 1 МБ.
-        Совпадающие имена обновят существующие подключения. Проверьте команды перед импортом,
-        новые серверы запустятся сразу с вашими правами.
+        Вставьте JSON с объектом mcpServers или servers. Лимит — 100 серверов и 1 МБ.
+        Существующие подключения с тем же именем обновятся. Проверьте команды перед импортом.
+        Новые серверы запустятся сразу с вашими правами.
       </small>
-      <label>
-        Выбрать файл
+      <div className="mcp-line">
+        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+          <FileJson />
+          Выбрать файл
+        </button>
+        {fileName && <small className="mcp-filename" title={fileName}>{fileName}</small>}
         <input
+          hidden
+          ref={fileInput}
           type="file"
           accept=".json,application/json"
           disabled={busy}
@@ -380,7 +389,7 @@ function ImportPanel({ close }: { close: (result?: McpImportResult) => void }) {
             }
             setBusy(true)
             try {
-              change(await file.text())
+              change(await file.text(), file.name)
             } catch {
               setError('Не удалось прочитать файл JSON')
             } finally {
@@ -388,11 +397,12 @@ function ImportPanel({ close }: { close: (result?: McpImportResult) => void }) {
             }
           }}
         />
-      </label>
+      </div>
       <label>
         Конфигурация JSON
         <textarea
-          rows={8}
+          className="mcp-json"
+          rows={5}
           dir="ltr"
           spellCheck={false}
           autoComplete="off"

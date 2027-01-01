@@ -1059,7 +1059,8 @@ dialog.approval {
   color: var(--text);
 }
 .mcp-editor textarea { resize: vertical; }
-.mcp-editor input[type='file'] { overflow: hidden; }
+.mcp-filename { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-editor .mcp-json { font: 13px/1.5 ui-monospace, Consolas, monospace; }
 .mcp-import-errors { padding-left: 20px; margin: 8px 0 0; }
 .mcp-editor :is(input, select, textarea):focus-visible {
   outline: 2px solid var(--accent);
