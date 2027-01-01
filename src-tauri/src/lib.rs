@@ -6,6 +6,7 @@ mod commands;
 mod db;
 mod error;
 mod events;
+mod git;
 mod llm;
 mod mcp;
 mod pool;
@@ -125,6 +126,15 @@ pub fn run() {
             sessions_fork,
             sessions_delete,
             sessions_messages,
+            git::git_status,
+            git::git_diff,
+            git::git_stage,
+            git::git_unstage,
+            git::git_branch_create,
+            git::git_branch_switch,
+            git::git_commit,
+            git::git_push,
+            git::git_suggest_message,
             mcp::commands::mcp_servers_list,
             mcp::commands::mcp_import,
             mcp::commands::mcp_server_save,

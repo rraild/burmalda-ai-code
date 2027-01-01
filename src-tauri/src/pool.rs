@@ -60,6 +60,11 @@ fn exhausted(accounts: &[Account]) -> String {
     }
 }
 
+pub enum AccountPolicy {
+    Normal,
+    ReadOnly,
+}
+
 trait Transport {
     async fn send(&mut self, c: &Credentials) -> std::result::Result<(), Failure>;
     /// Quota snapshot observed in the last response headers, if any.
@@ -268,7 +273,35 @@ impl Backend {
         body: &Value,
         step: &mut Step,
         turn: &mut codex::TurnState,
+        policy: AccountPolicy,
     ) -> Result<()> {
+        if matches!(policy, AccountPolicy::ReadOnly) {
+            // A standalone Git draft must not rotate credentials, persist quota
+            // snapshots or emit model deltas into the chat.
+            let accounts = self.db.accounts()?;
+            let mut last = None;
+            for a in accounts.iter().filter(|a| a.enabled && a.status == "ok") {
+                let grant = self.db.load_grant(&a.id, false)?;
+                match codex::stream(
+                    &self.client,
+                    &grant.credentials,
+                    &events.session,
+                    body,
+                    step,
+                    turn,
+                    |_, _| {},
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(f @ (Failure::Unauthorized | Failure::Limit(_))) => {
+                        last = Some(f.description())
+                    }
+                    Err(f) => return Err(err(f.description())),
+                }
+            }
+            return Err(err(last.unwrap_or_else(|| exhausted(&accounts))));
+        }
         let app = events.app.clone();
         let limits_app = events.app.clone();
         self.rotate(

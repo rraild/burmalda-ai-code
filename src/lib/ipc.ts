@@ -13,7 +13,7 @@ export function call<T = void>(name: string, args?: Record<string, unknown>): Pr
     pendingModel = result.then(() => {}, () => {})
     return result
   }
-  if (name === 'sessions_list' || name === 'send_message')
+  if (name === 'sessions_list' || name === 'send_message' || name === 'git_suggest_message')
     return pendingModel.then(() => invoke<T>(name, args))
   return invoke<T>(name, args)
 }

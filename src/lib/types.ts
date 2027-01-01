@@ -242,3 +242,38 @@ export interface AgentEvent extends Partial<Tool> {
   reason?: string
   usage?: { total_tokens: number }
 }
+
+export interface GitBranch {
+  name: string
+  current: boolean
+}
+
+export type GitChange = '' | 'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'conflicted' | 'untracked'
+
+export interface GitFile {
+  path: string
+  oldPath: string | null
+  index: GitChange
+  worktree: GitChange
+}
+
+export interface GitStatus {
+  repo: boolean
+  root: string | null
+  branch: string | null
+  detached: boolean
+  head: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  hasCommits: boolean
+  remote: string | null
+  branches: GitBranch[]
+  files: GitFile[]
+}
+
+export interface GitDiff {
+  text: string
+  binary: boolean
+  truncated: boolean
+}
