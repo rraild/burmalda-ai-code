@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { Pencil, Plus, Plug, RefreshCw, Trash2, X } from 'lucide-react'
-import type { McpInput, McpServer, McpKeyValue } from '../lib/types'
+import { FileJson, Pencil, Plus, Plug, RefreshCw, Trash2, X } from 'lucide-react'
+import type { McpImportResult, McpInput, McpServer, McpKeyValue } from '../lib/types'
 import { useMcp } from '../stores/mcpStore'
 
 const status = {
   ready: 'Подключён',
   connecting: 'Подключение…',
+  reconnecting: 'Переподключение…',
   error: 'Ошибка',
   disabled: 'Отключён',
 }
@@ -19,6 +20,7 @@ const initial: McpInput = {
   env: [],
   url: '',
   headers: [],
+  disabledTools: [],
 }
 
 function SecretRows({
@@ -113,6 +115,7 @@ function Editor({ value, close }: { value: McpInput; close: () => void }) {
             id,
             name,
             enabled,
+            disabledTools: form.disabledTools,
             transport,
             command: http ? '' : command,
             args: http ? [] : args.split('\n').filter((arg) => arg.trim().length > 0),
@@ -212,7 +215,7 @@ function Editor({ value, close }: { value: McpInput; close: () => void }) {
 }
 
 function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
-  const { remove, setEnabled, reconnect } = useMcp()
+  const { remove, setEnabled, setToolEnabled, reconnect } = useMcp()
   const [confirm, ask] = useState(false)
   const [busy, setBusy] = useState(false)
   async function run(action: Promise<void>) {
@@ -253,15 +256,35 @@ function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
           {s.error}
         </div>
       )}
-      {s.toolsCount ? (
+      {s.tools.length ? (
         <details>
-          <summary>Инструментов: {s.toolsCount}</summary>
-          {s.tools.map((tool) => (
-            <div className="mcp-tool" key={tool.name}>
-              <code>{tool.name}</code>
-              {tool.description && <small>{tool.description}</small>}
-            </div>
-          ))}
+          <summary>
+            {s.toolsCount === s.tools.length
+              ? `Инструментов: ${s.toolsCount}`
+              : `Инструменты: ${s.toolsCount} из ${s.tools.length}`}
+          </summary>
+          {s.tools.map((tool) => {
+            const enabled = !s.disabledTools.includes(tool.name)
+            return (
+              <div className="mcp-tool" key={tool.name} data-disabled={!enabled}>
+                <div className="mcp-line">
+                  <code>{tool.name}</code>
+                  <label className="mcp-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={`Доступен инструмент ${tool.name}`}
+                      checked={enabled}
+                      disabled={busy}
+                      onChange={(e) => void run(setToolEnabled(s.id, tool.name, e.target.checked))}
+                    />
+                    Доступен
+                  </label>
+                </div>
+                {tool.description && <small>{tool.description}</small>}
+              </div>
+            )
+          })}
         </details>
       ) : (
         <small>Инструментов: 0</small>
@@ -303,19 +326,134 @@ function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
   )
 }
 
+function ImportPanel({ close }: { close: (result?: McpImportResult) => void }) {
+  const importJson = useMcp((s) => s.importJson)
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [report, setReport] = useState<McpImportResult>()
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [fileName, setFileName] = useState('')
+  function change(next: string, source = '') {
+    setFileName(source)
+    setText(next)
+    setError('')
+    setReport(undefined)
+  }
+
+  return (
+    <form
+      className="mcp-editor"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (busy || !text.trim()) return
+        setBusy(true)
+        setError('')
+        setReport(undefined)
+        try {
+          const result = await importJson(text)
+          if (result.errors.length) setReport(result)
+          else close(result)
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : String(reason))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <h2>Импорт JSON</h2>
+      <small>
+        Вставьте JSON с объектом mcpServers или servers. Лимит — 100 серверов и 1 МБ.
+        Существующие подключения с тем же именем обновятся. Проверьте команды перед импортом.
+        Новые серверы запустятся сразу с вашими правами.
+      </small>
+      <div className="mcp-line">
+        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+          <FileJson />
+          Выбрать файл
+        </button>
+        {fileName && <small className="mcp-filename" title={fileName}>{fileName}</small>}
+        <input
+          hidden
+          ref={fileInput}
+          type="file"
+          accept=".json,application/json"
+          disabled={busy}
+          onChange={async (e) => {
+            const file = e.target.files?.[0]
+            if (!file) return
+            e.target.value = ''
+            change('')
+            if (file.size > 1024 * 1024) {
+              setError('Размер JSON превышает 1 МБ')
+              return
+            }
+            setBusy(true)
+            try {
+              change(await file.text(), file.name)
+            } catch {
+              setError('Не удалось прочитать файл JSON')
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+      </div>
+      <label>
+        Конфигурация JSON
+        <textarea
+          className="mcp-json"
+          rows={5}
+          dir="ltr"
+          spellCheck={false}
+          autoComplete="off"
+          placeholder='{"mcpServers":{"demo":{"url":"http://127.0.0.1:8080/mcp"}}}'
+          value={text}
+          disabled={busy}
+          onChange={(e) => change(e.target.value)}
+        />
+      </label>
+      {error && <div role="alert" className="failed">{error}</div>}
+      {report && (
+        <div role="status">
+          <div>Импортировано: {report.imported}, обновлено: {report.updated}</div>
+          <ul className="mcp-import-errors failed">
+            {report.errors.map(({ name, error }, i) => (
+              <li key={i}>{name || 'Без названия'}: {error}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="mcp-line">
+        <button className="primary" type="submit" disabled={busy || !text.trim()}>
+          Импортировать
+        </button>
+        <button type="button" disabled={busy} onClick={() => close()}>Отмена</button>
+      </div>
+    </form>
+  )
+}
+
 export function McpTab() {
   const { load, servers } = useMcp()
   const [editing, edit] = useState<McpInput>()
+  const [importing, showImport] = useState(false)
+  const [summary, setSummary] = useState<McpImportResult>()
   const panel = useRef<HTMLDivElement>(null)
   useEffect(() => {
     void load()
   }, [load])
   useEffect(() => {
     panel.current?.parentElement?.scrollTo(0, 0)
-  }, [editing])
+  }, [editing, importing])
   return (
     <div ref={panel} className="mcp-tab">
-      {editing ? (
+      {importing ? (
+        <ImportPanel close={(result) => {
+          showImport(false)
+          setSummary(result)
+        }} />
+      ) : editing ? (
         <Editor value={editing} close={() => edit(undefined)} />
       ) : (
         <>
@@ -325,10 +463,19 @@ export function McpTab() {
             разрешение» и «Одобрять за меня» вызовы требуют подтверждения. В «Полном доступе» агент
             вызывает их сразу. Секреты хранятся локально.
           </p>
-          <button className="primary" onClick={() => edit(initial)}>
-            <Plus />
-            Добавить сервер
-          </button>
+          <div className="mcp-line">
+            <button className="primary" onClick={() => edit(initial)}>
+              <Plus />
+              Добавить сервер
+            </button>
+            <button onClick={() => showImport(true)}>
+              <FileJson />
+              Импорт JSON
+            </button>
+          </div>
+          {summary && (
+            <p role="status">Импортировано: {summary.imported}, обновлено: {summary.updated}</p>
+          )}
           {!servers.length && (
             <div className="mcp-empty">
               <Plug />

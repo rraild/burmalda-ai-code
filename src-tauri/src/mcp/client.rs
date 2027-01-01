@@ -25,6 +25,7 @@ pub const CALL: Duration = Duration::from_secs(120);
 pub const LOST: &str = "Соединение с MCP-сервером потеряно";
 
 pub struct Client {
+    pub connection_id: String,
     pub config: Transport,
     pub http: reqwest::Client,
     pub session: Mutex<Session>,
@@ -50,6 +51,7 @@ impl Client {
     pub fn new(config: Transport, http: reqwest::Client) -> Arc<Self> {
         let (writer, rx) = mpsc::channel(32);
         let c = Arc::new(Self {
+            connection_id: crate::db::id(),
             config,
             http,
             session: Mutex::default(),

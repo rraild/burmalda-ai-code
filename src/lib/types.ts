@@ -138,10 +138,15 @@ export interface QuestionAnswer {
   question: string
   answers: string[]
 }
-export type McpStatus = 'disabled' | 'connecting' | 'ready' | 'error'
+export type McpStatus = 'disabled' | 'connecting' | 'reconnecting' | 'ready' | 'error'
 export type McpKeyValue = { key: string; value: string }
 export type McpTool = { name: string; description: string }
 export type McpRef = { server: string; tool: string }
+export interface McpImportResult {
+  imported: number
+  updated: number
+  errors: { name: string; error: string }[]
+}
 export interface McpInput {
   id?: string
   name: string
@@ -152,6 +157,7 @@ export interface McpInput {
   env: McpKeyValue[]
   url: string
   headers: McpKeyValue[]
+  disabledTools: string[]
 }
 export interface McpServer extends McpInput {
   id: string

@@ -199,9 +199,11 @@ impl Backend {
         name: &str,
         args: &serde_json::Value,
         stop: &CancellationToken,
+        catalog: &crate::mcp::Catalog,
     ) -> bool {
-        use sha2::{Digest, Sha256};
-        let key: [u8; 32] = Sha256::digest(json!([root, name, args]).to_string()).into();
+        let Some(key) = catalog.grant_key(root, name, args) else {
+            return false;
+        };
         if self
             .grants
             .lock()
@@ -215,7 +217,6 @@ impl Backend {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.approvals.lock().await.insert(request.clone(), tx);
         let mut payload = json!({"requestId":request,"root":root,"name":name,"args":args});
-        let catalog = self.mcp.catalog();
         if let Some(reference) = catalog.reference(name) {
             payload["mcp"] = reference;
         }
@@ -227,7 +228,7 @@ impl Backend {
             Decision::Deny => false,
             Decision::Always => {
                 let mut grants = self.grants.lock().await;
-                if crate::mcp::is_tool(name) && !self.mcp.available(&catalog, name) {
+                if crate::mcp::is_tool(name) && !self.mcp.available(catalog, name) {
                     return false;
                 }
                 grants.entry(e.session.clone()).or_default().insert(key);
