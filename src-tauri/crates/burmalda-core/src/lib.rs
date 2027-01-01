@@ -63,6 +63,8 @@ pub struct Engine {
     pending: Mutex<HashMap<String, (String, attachments::Attachment)>>,
     // One temporary Chrome/Edge profile per chat, removed after the turn.
     browsers: browser::Manager,
+    // A secondary client must not clean another process's live browser profiles.
+    secondary_browser_dir: Option<tempfile::TempDir>,
     client: reqwest::Client,
     login: Mutex<Option<auth::oauth::Pending>>,
     refresh: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -70,6 +72,17 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: EngineConfig) -> anyhow::Result<Self> {
+        Self::open(config, false)
+    }
+
+    /// Open the same persistent profile alongside a primary client. Skip the
+    /// orphan sweep: the other process may have attachments awaiting submission.
+    /// Run state is process-local; use separate chats for concurrent turns.
+    pub fn open_shared(config: EngineConfig) -> anyhow::Result<Self> {
+        Self::open(config, true)
+    }
+
+    fn open(config: EngineConfig, secondary: bool) -> anyhow::Result<Self> {
         let EngineConfig {
             data_dir: dir,
             documents_dir: documents,
@@ -87,8 +100,21 @@ impl Engine {
         // on first launch and legacy folderless chats are attached to it.
         db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
         let attachments = attachments::Store::new(dir.join("attachments"));
-        attachments.cleanup(&db.attachment_files()?);
-        let browsers = browser::Manager::new(dir.join("browser"));
+        let browser_dir = if secondary {
+            Some(
+                tempfile::Builder::new()
+                    .prefix("browser-")
+                    .tempdir_in(&dir)?,
+            )
+        } else {
+            attachments.cleanup(&db.attachment_files()?);
+            None
+        };
+        let browsers = browser::Manager::new(
+            browser_dir
+                .as_ref()
+                .map_or_else(|| dir.join("browser"), |temp| temp.path().to_owned()),
+        );
         let mcp = mcp::Manager::new(db.clone())?;
         Ok(Self {
             events,
@@ -106,6 +132,7 @@ impl Engine {
             attachments,
             pending: Default::default(),
             browsers,
+            secondary_browser_dir: browser_dir,
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(20))
@@ -146,5 +173,11 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop.cancel();
+        if self.secondary_browser_dir.is_some() {
+            // No startup sweep for shared clients. Discard only our own drafts.
+            for id in self.pending.get_mut().keys() {
+                self.attachments.remove_id(id);
+            }
+        }
     }
 }

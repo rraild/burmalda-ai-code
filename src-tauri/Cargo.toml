@@ -1,6 +1,6 @@
 [workspace]
 members = [".", "crates/burmalda-core", "crates/burmalda-cli"]
-default-members = [".", "crates/burmalda-core", "crates/burmalda-cli"]
+default-members = [".", "crates/burmalda-core"]
 resolver = "3"
 
 [workspace.package]

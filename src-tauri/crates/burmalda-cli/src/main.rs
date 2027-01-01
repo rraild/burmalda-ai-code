@@ -108,16 +108,38 @@ fn engine(interactive: bool) -> Result<(Arc<Engine>, Events)> {
         opener: Arc::new(Browser(interactive.then(|| tx.clone()))),
         events: Arc::new(tx),
     };
-    Ok((Arc::new(Engine::new(config)?), rx))
+    Ok((Arc::new(Engine::open_shared(config)?), rx))
+}
+
+// Keep clap's generated usage (including nested commands) in the UI language.
+fn print_help(help: &str) {
+    print!(
+        "{}",
+        help.replace("Usage:", "Использование:")
+            .replace("Commands:", "Команды:")
+            .replace("Arguments:", "Аргументы:")
+            .replace("Options:", "Параметры:")
+            .replace("[COMMAND]", "[КОМАНДА]")
+            .replace("[OPTIONS]", "[ПАРАМЕТРЫ]")
+            .replace("<ACCOUNT>", "<ID|EMAIL>")
+            .replace("<PRIORITY>", "<ПОЗИЦИЯ>")
+            .replace(
+                "Print this message or the help of the given subcommand(s)",
+                "Справка по командам"
+            )
+            .replace("Print help", "Показать справку")
+            .replace("Print version", "Показать версию")
+    );
 }
 
 async fn run(args: Args) -> Result<()> {
     match args.command {
         Some(Mode::Accounts { action: None }) => {
-            Args::command()
-                .find_subcommand_mut("accounts")
-                .unwrap()
-                .print_help()?;
+            let mut command = Args::command();
+            command.build();
+            if let Some(accounts) = command.find_subcommand_mut("accounts") {
+                print_help(&accounts.render_help().to_string());
+            }
             Ok(())
         }
         Some(Mode::Accounts {
@@ -153,7 +175,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         Err(help) => {
-            let _ = help.print();
+            print_help(&help.to_string());
             return ExitCode::SUCCESS;
         }
     };
