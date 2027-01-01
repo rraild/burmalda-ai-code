@@ -14,7 +14,8 @@ use crate::{
     tools::Output,
 };
 use client::{CALL, CONNECT, Client, REFRESH};
-use config::ServerInput;
+pub use config::ServerInput;
+pub use import::McpImportResult;
 use protocol::Tool;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -23,7 +24,6 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tauri::Emitter;
 use tokio_util::sync::CancellationToken;
 
 pub fn is_tool(name: &str) -> bool {
@@ -192,7 +192,7 @@ impl Registry {
 struct Inner {
     db: Db,
     http: reqwest::Client,
-    app: Mutex<Option<tauri::AppHandle>>,
+    sink: Mutex<Option<Arc<dyn crate::EventSink>>>,
     state: Mutex<Registry>,
     delays: [Duration; 5],
 }
@@ -272,8 +272,8 @@ impl Inner {
         }
     }
     fn emit(&self) {
-        if let Some(app) = self.app.lock().unwrap().as_ref() {
-            let _ = app.emit("mcp-changed", ());
+        if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+            sink.emit("mcp-changed", Value::Null);
         }
     }
     fn update(&self, id: &str, c: &Arc<Client>, result: protocol::Rpc<Vec<Tool>>) {
@@ -325,21 +325,21 @@ impl Manager {
             db,
             http,
             delays,
-            app: Mutex::default(),
+            sink: Mutex::default(),
             state: Mutex::default(),
         })))
     }
-    pub fn start(&self, app: tauri::AppHandle) {
-        *self.0.app.lock().unwrap() = Some(app);
+    pub fn start(&self, sink: Arc<dyn crate::EventSink>) -> tokio::task::JoinHandle<()> {
+        *self.0.sink.lock().unwrap() = Some(sink);
         let manager = self.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             if manager.ensure_loaded().is_ok() {
                 manager.0.emit();
             }
-        });
+        })
     }
     pub fn shutdown(&self) {
-        self.0.app.lock().unwrap().take();
+        self.0.sink.lock().unwrap().take();
         let mut state = self.0.state.lock().unwrap();
         state.servers.clear();
         state.loaded = true;

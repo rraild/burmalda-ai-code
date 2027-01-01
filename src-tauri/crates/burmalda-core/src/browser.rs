@@ -15,7 +15,7 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{AppHandle, Manager as TauriManager};
+
 use tokio::{
     process::{Child, Command},
     sync::{Mutex, mpsc, oneshot, watch},
@@ -320,7 +320,7 @@ impl Clone for Approver {
 
 impl Approver {
     pub fn backend(
-        app: AppHandle,
+        state: Arc<crate::Engine>,
         session: String,
         run: String,
         root: PathBuf,
@@ -329,19 +329,19 @@ impl Approver {
         let stop_for_ask = stop.clone();
         Self {
             ask_fn: Arc::new(move |name, args| {
-                let app = app.clone();
+                let state = state.clone();
                 let session = session.clone();
                 let run = run.clone();
                 let root = root.clone();
                 let stop = stop_for_ask.clone();
                 Box::pin(async move {
                     let events = Events {
-                        app,
+                        sink: state.events.clone(),
                         session,
                         run,
                         task: None,
                     };
-                    let state = events.app.state::<crate::Backend>();
+
                     state
                         .approve(&events, &root, &name, &args, &stop, &state.mcp.catalog())
                         .await

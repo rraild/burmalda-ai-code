@@ -36,8 +36,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
       - run: pnpm build
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-      - run: cargo check --locked --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+      - name: Verify headless core
+        working-directory: src-tauri
+        run: |
+          $tree = cargo tree --locked -p burmalda-core --prefix none
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($tree -match '^tauri(?:-| )') { throw 'burmalda-core must not depend on Tauri' }
+          cargo check --locked -p burmalda-core
+      - run: cargo check --locked --workspace --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --locked --workspace --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --workspace --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --locked --workspace --manifest-path src-tauri/Cargo.toml

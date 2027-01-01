@@ -1,7 +1,7 @@
 use super::prompt;
 use super::runner::{self, Options};
 use crate::{
-    Backend,
+    Engine,
     error::Error,
     events::Events,
     llm::types,
@@ -115,7 +115,7 @@ fn clip_summary(text: &str) -> String {
 // child's transcript is written to the chat history.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
-    state: &Backend,
+    state: &std::sync::Arc<Engine>,
     e: &Events,
     root: &Path,
     default_workspace: bool,

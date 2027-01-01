@@ -441,6 +441,26 @@ name = "burmalda-ai-code"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "burmalda-core",
+ "dirs",
+ "dunce",
+ "minisign-verify",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tauri-plugin-process",
+ "tauri-plugin-updater",
+]
+
+[[package]]
+name = "burmalda-core"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -454,7 +474,6 @@ dependencies = [
  "ignore",
  "image",
  "libc",
- "minisign-verify",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
@@ -464,12 +483,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tauri-plugin-process",
- "tauri-plugin-updater",
  "tempfile",
  "thiserror 2.0.28",
  "tinyasr",

@@ -101,9 +101,16 @@ impl File {
             progress(self.name, gz.len() as u64, size);
             Ok::<_, anyhow::Error>(gz)
         };
-        let bytes=tauri::async_runtime::block_on(async{tokio::select!{
-            _=stop.cancelled()=>Err(anyhow!("Загрузка отменена")),result=download=>result
-        }}).map_err(|_|anyhow!("Не удалось загрузить {} с Hugging Face. Проверьте подключение и повторите попытку.",self.name))?;
+        // Model loading runs on the dedicated voice thread, outside the caller's runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let bytes = runtime.block_on(async {
+            tokio::select! {
+                _ = stop.cancelled() => Err(anyhow!("Загрузка отменена")),
+                result = download => result,
+            }
+        }).map_err(|_| anyhow!("Не удалось загрузить {} с Hugging Face. Проверьте подключение и повторите попытку.", self.name))?;
         self.unpack(dir, &bytes)
     }
 }

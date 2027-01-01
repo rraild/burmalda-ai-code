@@ -1,8 +1,18 @@
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter};
+use std::sync::Arc;
+
+pub trait EventSink: Send + Sync + 'static {
+    fn emit(&self, event: &str, payload: Value);
+}
+
+impl EventSink for tokio::sync::mpsc::UnboundedSender<(String, Value)> {
+    fn emit(&self, event: &str, payload: Value) {
+        let _ = self.send((event.to_owned(), payload));
+    }
+}
 
 pub struct Events {
-    pub app: AppHandle,
+    pub sink: Arc<dyn EventSink>,
     pub session: String,
     pub run: String,
     // Set for events emitted by a child `task` run: the UI nests them under
@@ -12,7 +22,7 @@ pub struct Events {
 impl Events {
     pub fn nested(&self, task: String) -> Events {
         Events {
-            app: self.app.clone(),
+            sink: self.sink.clone(),
             session: self.session.clone(),
             run: self.run.clone(),
             task: Some(task),
@@ -22,7 +32,7 @@ impl Events {
     // run id so their deltas never reach the chat message being generated.
     pub fn silent(&self) -> Events {
         Events {
-            app: self.app.clone(),
+            sink: self.sink.clone(),
             session: self.session.clone(),
             run: format!("{}:aux", self.run),
             task: None,
@@ -35,7 +45,7 @@ impl Events {
         if let Some(task) = &self.task {
             body["taskId"] = json!(task);
         }
-        let _ = self.app.emit("agent-event", body);
+        self.sink.emit("agent-event", body);
     }
     pub fn delta(&self, kind: &str, text: &str) {
         self.emit(kind, json!({"delta":text}))
