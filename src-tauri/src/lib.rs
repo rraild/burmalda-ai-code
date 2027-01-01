@@ -7,6 +7,7 @@ mod db;
 mod error;
 mod events;
 mod llm;
+mod mcp;
 mod pool;
 mod tools;
 mod undo;
@@ -19,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use voice::{voice_cancel, voice_start, voice_stop};
 
 struct Backend {
+    mcp: mcp::Manager,
     catalog: Mutex<Vec<llm::catalog::Model>>,
     approvals: Mutex<HashMap<String, tokio::sync::oneshot::Sender<tools::access::Decision>>>,
     // Open `question` tool calls wait for the user's answers in the UI modal.
@@ -61,7 +63,9 @@ pub fn run() {
             let attachments = attachments::Store::new(dir.join("attachments"));
             attachments.cleanup(&db.attachment_files()?);
             let browsers = browser::Manager::new(dir.join("browser"));
+            let mcp = mcp::Manager::new(db.clone())?;
             app.manage(Backend {
+                mcp: mcp.clone(),
                 catalog: Default::default(),
                 approvals: Default::default(),
                 questions: Default::default(),
@@ -80,6 +84,7 @@ pub fn run() {
                 login: Mutex::default(),
                 refresh: Mutex::default(),
             });
+            mcp.start(app.handle().clone());
             pool::timer(app.handle().clone());
             app.manage(voice::Voice::new(dir.join("models"))?);
             Ok(())
@@ -120,6 +125,11 @@ pub fn run() {
             sessions_fork,
             sessions_delete,
             sessions_messages,
+            mcp::commands::mcp_servers_list,
+            mcp::commands::mcp_server_save,
+            mcp::commands::mcp_server_set_enabled,
+            mcp::commands::mcp_server_reconnect,
+            mcp::commands::mcp_server_delete,
             settings_get,
             settings_set,
             send_message,
@@ -135,6 +145,11 @@ pub fn run() {
             attachment_data,
             cancel_run
         ])
-        .run(tauri::generate_context!())
-        .expect("Не удалось запустить Burmalda AI Code");
+        .build(tauri::generate_context!())
+        .expect("Не удалось запустить Burmalda AI Code")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Backend>().mcp.shutdown();
+            }
+        });
 }

@@ -1,5 +1,5 @@
 pub mod access;
-mod bash;
+pub(crate) mod bash;
 mod edit;
 mod fs;
 mod grep;
@@ -352,7 +352,7 @@ fn bash_options(
     Ok((cwd, env))
 }
 
-fn clip(output: &str) -> String {
+pub(crate) fn clip(output: &str) -> String {
     let mut clipped = output.chars().take(100_000).collect::<String>();
     if clipped.len() < output.len() {
         clipped.push_str("\n… вывод обрезан")

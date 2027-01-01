@@ -41,6 +41,20 @@ pub fn sensitive(part: &std::ffi::OsStr) -> bool {
         || s.ends_with(".key")
 }
 
+#[test]
+fn mcp_always_requires_approval_unless_full() {
+    for access in [Access::Ask, Access::Auto, Access::Full] {
+        assert_eq!(
+            access.permits(
+                Path::new("."),
+                "mcp__x__y",
+                &serde_json::json!({"readOnlyHint":true})
+            ),
+            access == Access::Full
+        );
+    }
+}
+
 impl Access {
     pub fn as_str(self) -> &'static str {
         match self {

@@ -1,0 +1,739 @@
+use super::*;
+use config::{Pair, Transport};
+use protocol::{catalog, output};
+use std::fs;
+use tokio::time::{sleep, timeout};
+
+fn manager() -> Manager {
+    Manager::new(Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap()).unwrap()
+}
+fn pair(key: &str, value: &str) -> Pair {
+    Pair {
+        key: key.into(),
+        value: value.into(),
+    }
+}
+fn stdio() -> ServerInput {
+    ServerInput {
+        name: "Тест".into(),
+        config: Transport {
+            transport: "stdio".into(),
+            command: "node".into(),
+            env: vec![pair("SECRET", "private-content")],
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+fn http(url: &str) -> ServerInput {
+    ServerInput {
+        name: "http".into(),
+        enabled: true,
+        config: Transport {
+            transport: "http".into(),
+            url: url.into(),
+            headers: vec![pair("Authorization", "Bearer private-content")],
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+#[test]
+fn config_and_storage() {
+    let m = manager();
+    let db = &m.0.db;
+    let mut a = stdio();
+    db.mcp_save(&mut a).unwrap();
+    let mut dup = stdio();
+    dup.name = " тЕСТ ".into();
+    assert!(db.mcp_save(&mut dup).is_err());
+    let mut b = http("http://localhost:3000/mcp");
+    db.mcp_save(&mut b).unwrap();
+    let count: i64 = db
+        .conn()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM mcp_servers WHERE config LIKE '%private-content%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    for s in db.mcp_load().unwrap() {
+        if s.id == a.id {
+            assert_eq!(s.config.env[0].value, "private-content")
+        } else {
+            assert_eq!(s.config.headers[0].value, "Bearer private-content")
+        }
+    }
+    a.name = "new".into();
+    a.enabled = true;
+    db.mcp_save(&mut a).unwrap();
+    db.mcp_delete(&b.id).unwrap();
+    let loaded = db.mcp_load().unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert!(loaded[0].enabled);
+    assert_eq!(loaded[0].name, "new");
+    for url in [
+        "file:///tmp",
+        "https://",
+        "http://u:p@localhost",
+        "http://user@host",
+        "http:/x",
+        &format!("https://test/{}", "a".repeat(2050)),
+    ] {
+        assert!(http(url).config.validate().is_err(), "{url}")
+    }
+    for (key, value) in [
+        ("Content-Type", "x"),
+        ("aCcEPT", "x"),
+        ("Mcp-Session-Id", "x"),
+        ("mcp-protocol-version", "x"),
+        ("Bad Key", "x"),
+        ("x", "a\r\nb"),
+        ("x", &"a".repeat(8193)),
+    ] {
+        let mut t = http("https://example.org").config;
+        t.headers = vec![pair(key, value)];
+        assert!(t.validate().is_err())
+    }
+    let mut t = http("https://example.org").config;
+    t.headers = vec![pair("X", "Y"); 31];
+    assert!(t.validate().is_err());
+    for name in ["  ", &"я".repeat(41)] {
+        let mut x = stdio();
+        x.name = name.into();
+        assert!(db.mcp_save(&mut x).is_err())
+    }
+    for (k, v) in [
+        ("", "a"),
+        ("a=", ""),
+        ("a\0", ""),
+        ("x", "a\0"),
+        ("x", &"x".repeat(8193)),
+    ] {
+        let mut t = stdio().config;
+        t.env = vec![pair(k, v)];
+        assert!(t.validate().is_err())
+    }
+    let mut t = stdio().config;
+    t.command.clear();
+    assert!(t.validate().is_err());
+    let mut t = stdio().config;
+    t.args = vec![String::new(); 101];
+    assert!(t.validate().is_err());
+    let mut t = stdio().config;
+    t.env = vec![pair("a", "b"); 51];
+    assert!(t.validate().is_err());
+    db.conn().unwrap().execute("UPDATE mcp_servers SET config=replace(config,json_extract(config,'$.env[0].value'),'!!!')",[]).unwrap();
+    assert!(
+        db.mcp_load()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("расшифровать")
+    );
+}
+
+fn tool(name: &str) -> Tool {
+    Tool {
+        name: name.into(),
+        description: String::new(),
+        input_schema: Value::Null,
+    }
+}
+#[test]
+fn stable_schemas_and_budget() {
+    let mut a = vec![
+        tool("test.a"),
+        tool("test a"),
+        tool(&"f".repeat(96)),
+        tool("z"),
+    ];
+    a[0].description = "Я".repeat(1200);
+    a[1].input_schema = json!({"type":"string"});
+    a[3].input_schema = json!({"type":"object","description":".".repeat(17000)});
+    let b = vec![tool("test.a"), tool("go")];
+    let input = [
+        ("b", "X-a", b.as_slice()),
+        ("a", "x a", a.as_slice()),
+        ("c", "x.a", b.as_slice()),
+    ];
+    let (one, log) = catalog(input.into_iter());
+    let (two, _) = catalog(input.into_iter().rev());
+    assert_eq!(one.len(), 7);
+    assert!(log["a"].contains("16"));
+    let mut names = std::collections::HashSet::new();
+    for (left, right) in one.iter().zip(two) {
+        let s = &left.schema;
+        assert_eq!(s, &right.schema);
+        let name = s["name"].as_str().unwrap();
+        assert!(
+            name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        );
+        assert!(names.insert(name));
+        assert_eq!(s["strict"], false);
+        assert_eq!(s["parameters"], json!({"type":"object","properties":{}}));
+        assert!(s["description"].as_str().unwrap().chars().count() <= 1000);
+    }
+    assert!(names.contains("mcp__X-a__go"));
+    let tools: Vec<_> = (0..205).map(|i| tool(&format!("t{i:03}"))).rev().collect();
+    let (entries, log) = catalog([("id", "Server", tools.as_slice())].into_iter());
+    assert_eq!(entries.len(), 200);
+    assert_eq!(entries[0].original, "t000");
+    assert!(log["id"].contains("200"));
+    assert!(protocol::version(&json!({"protocolVersion":"unknown"})).is_err());
+}
+#[test]
+fn maps_blocks_and_limits() {
+    let image = json!({"type":"image","data":"YWJj","mimeType":"image/png"});
+    let out = output(
+        json!({"isError":true,"content":[{"type":"text","text":"text"},image,{"type":"resource","resource":{"uri":"doc","mimeType":"text/plain","text":"hello"}},{"type":"resource","resource":{"uri":"bin","blob":"YWJj"}},{"type":"resource_link","name":"read","uri":"app://q"},{"type":"audio","mimeType":"audio/wav","data":"YWJj"}],"structuredContent":{"skip":true}}),
+        true,
+    );
+    assert!(out.error);
+    assert_eq!(out.images[0]["dataUrl"], "data:image/png;base64,YWJj");
+    for expected in [
+        "text\n\n",
+        "ресурс doc (text/plain)]\nhello",
+        "бинарный ресурс bin",
+        "read app://q",
+        "аудио: audio/wav",
+    ] {
+        assert!(out.output.contains(expected))
+    }
+    assert!(!out.output.contains("skip"));
+    assert!(
+        output(json!({"content":[image]}), false)
+            .output
+            .contains("изображение")
+    );
+    assert_eq!(
+        output(json!({"content":[image,image,image,image]}), true)
+            .images
+            .len(),
+        3
+    );
+    assert!(
+        output(
+            json!({"content":[{"type":"image","data":"a".repeat(6000000),"mimeType":"image/png"}]}),
+            true
+        )
+        .images
+        .is_empty()
+    );
+    assert_eq!(
+        output(json!({"structuredContent":{"ok":42}}), true).output,
+        r#"{"ok":42}"#
+    );
+    assert!(
+        output(json!({"content":[]}), true)
+            .output
+            .contains("без вывода")
+    );
+    assert_eq!(
+        output(
+            json!({"content":[{"type":"text","text":"я".repeat(100001)}]}),
+            true
+        )
+        .output,
+        format!("{}\n… вывод обрезан", "я".repeat(100000))
+    );
+}
+
+async fn until(mut test: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(12), async {
+        while !test() {
+            sleep(Duration::from_millis(25)).await
+        }
+    })
+    .await
+    .expect("condition timed out")
+}
+fn connection(m: &Manager, id: &str) -> Arc<Client> {
+    m.0.state.lock().unwrap().servers[id]
+        .client
+        .clone()
+        .unwrap()
+}
+#[tokio::test]
+async fn stdio_roundtrip_and_lifecycle() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("Node unavailable, skipping stdio test");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let events = dir.path().join("events");
+    let heart = dir.path().join("pid");
+    let read = || fs::read_to_string(&events).unwrap_or_default();
+    let mut input = stdio();
+    input.name = "local".into();
+    input.enabled = true;
+    input.config.args.push(format!(
+        "{}/tests/fixtures/mcp-stdio.mjs",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    input.config.env.extend([
+        pair("EVENTS", events.to_str().unwrap()),
+        pair("HEARTBEAT", heart.to_str().unwrap()),
+        pair("CHANGE", "yes"),
+    ]);
+    let m = manager();
+    let id = m.change(|_| Ok(input)).unwrap().input.id;
+    until(|| {
+        m.catalog().schemas.len() == 8
+            && read().contains("pong")
+            && read().contains("unsupported")
+            && heart.exists()
+    })
+    .await;
+    let log = m.list().unwrap()[0].log.clone().unwrap();
+    assert!(log.contains("fixture"));
+    assert!(!log.contains("private-content"));
+    let c = connection(&m, &id);
+    let args = json!({"msg":"hello"});
+    let stop = CancellationToken::new();
+    let echo = c.call("echo", &args, &stop, CALL).await.unwrap();
+    assert!(
+        echo["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("private-content")
+    );
+    let catalog = m.catalog();
+    let run = |name| m.call(&catalog, name, &args, &stop, true);
+    assert!(run("mcp__local__fail").await.error);
+    assert_eq!(
+        run("mcp__local__structured").await.output,
+        r#"{"count":42}"#
+    );
+    assert_eq!(run("mcp__local__image").await.images.len(), 1);
+    let rpc = run("mcp__local__rpc").await;
+    assert!(
+        rpc.error
+            && rpc.output.contains("Ошибка JSON-RPC: problem")
+            && !rpc.output.contains("private-content")
+    );
+    assert!(
+        c.call("slow", &args, &stop, Duration::from_millis(120))
+            .await
+            .unwrap_err()
+            .contains("истекло")
+    );
+    until(|| read().contains("cancelled")).await;
+    let cancel = CancellationToken::new();
+    let (slow, ()) = tokio::join!(
+        m.call(&catalog, "mcp__local__slow", &args, &cancel, true),
+        async {
+            until(|| read().matches("slow").count() == 2).await;
+            assert!(!run("mcp__local__echo").await.error);
+            cancel.cancel()
+        }
+    );
+    assert_eq!(slow.output, "Операция отменена");
+    assert_eq!(c.pending_count(), 0);
+    until(|| read().matches("cancelled").count() == 2).await;
+    let (pending, ()) = tokio::join!(run("mcp__local__slow"), async {
+        until(|| read().matches("slow").count() == 3).await;
+        m.toggle(&id, Some(false)).unwrap();
+    });
+    assert!(pending.error);
+    assert_eq!(c.pending_count(), 0);
+    assert!(m.catalog().schemas.is_empty());
+    async fn stopped(path: &std::path::Path) {
+        sleep(Duration::from_millis(200)).await;
+        let pid = fs::read(path).unwrap();
+        sleep(Duration::from_millis(250)).await;
+        assert_eq!(pid, fs::read(path).unwrap())
+    }
+    stopped(&heart).await;
+    m.toggle(&id, Some(true)).unwrap();
+    until(|| m.catalog().schemas.len() == 8).await;
+    assert!(run("mcp__local__echo").await.error);
+    let fresh = m.catalog();
+    assert!(
+        m.call(&fresh, "mcp__local__exit", &args, &stop, true)
+            .await
+            .error
+    );
+    until(|| m.list().unwrap()[0].status == "error").await;
+    assert!(m.catalog().schemas.is_empty());
+    m.toggle(&id, None).unwrap();
+    until(|| m.catalog().schemas.len() == 8).await;
+    drop(m);
+    stopped(&heart).await;
+}
+
+use axum::{
+    Json, Router,
+    body::Body,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+async fn listen(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    url
+}
+fn reply(msg: &Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":msg["id"],"result":result})
+}
+fn tools() -> Value {
+    json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]})
+}
+fn sse(body: Body) -> Response {
+    ([("content-type", "text/event-stream")], body).into_response()
+}
+
+#[derive(Default)]
+struct Counts {
+    init: AtomicUsize,
+    pong: AtomicUsize,
+    deleted: AtomicUsize,
+    ready: AtomicUsize,
+}
+async fn modern(
+    axum::extract::State(count): axum::extract::State<Arc<Counts>>,
+    h: HeaderMap,
+    Json(msg): Json<Value>,
+) -> Response {
+    assert_eq!(h["authorization"], "Bearer private-content");
+    assert_eq!(h["accept"], "application/json, text/event-stream");
+    assert_eq!(h["content-type"], "application/json");
+    if msg["method"] == "initialize" {
+        assert_eq!(msg["params"]["protocolVersion"], "2025-06-18");
+        assert!(!h.contains_key("mcp-session-id"));
+        let n = count.init.fetch_add(1, Ordering::SeqCst) + 1;
+        return (
+            [("mcp-session-id", format!("s{n}"))],
+            Json(reply(&msg, json!({"protocolVersion":"2025-03-26"}))),
+        )
+            .into_response();
+    }
+    assert_eq!(h["mcp-protocol-version"], "2025-03-26");
+    assert!(h.contains_key("mcp-session-id"));
+    if msg["method"] == "notifications/initialized" {
+        count.ready.fetch_add(1, Ordering::SeqCst);
+    }
+    if msg["id"] == "ping" && msg["result"] == json!({}) {
+        count.pong.fetch_add(1, Ordering::SeqCst);
+    }
+    if msg["method"] == "tools/list" {
+        return Json(reply(&msg, tools())).into_response();
+    }
+    if msg["method"] != "tools/call" {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if h["mcp-session-id"] == "s1" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    assert_eq!(h["mcp-session-id"], "s2");
+    match msg["params"]["arguments"]["mode"].as_str() {
+        Some("slow") => sleep(Duration::from_secs(3)).await,
+        Some("bad") => return Json(json!({"jsonrpc":"2.0","id":0,"result":{}})).into_response(),
+        Some("break") => return sse(Body::from(": keepalive\n\n")),
+        _ => (),
+    }
+    let frames = [
+        json!({"jsonrpc":"2.0","method":"notifications/progress"}),
+        json!({"jsonrpc":"2.0","id":"ping","method":"ping"}),
+        json!({"jsonrpc":"2.0","id":99,"result":{}}),
+        reply(&msg, json!({"content":[{"type":"text","text":"done"}]})),
+    ];
+    sse(Body::from(
+        frames
+            .iter()
+            .map(|v| format!("data: {v}\r\n\r\n"))
+            .collect::<String>(),
+    ))
+}
+#[tokio::test]
+async fn http_sessions_json_sse_errors_and_cleanup() {
+    let count = Arc::new(Counts::default());
+    let deleted = count.clone();
+    let url = listen(
+        Router::new()
+            .route(
+                "/",
+                post(modern).delete(move |h: HeaderMap| async move {
+                    assert_eq!(h["mcp-session-id"], "s2");
+                    deleted.deleted.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .route("/denied", post(|| async { StatusCode::UNAUTHORIZED }))
+            .route(
+                "/redirect",
+                post(|| async { axum::response::Redirect::temporary("/") }),
+            )
+            .with_state(count.clone()),
+    )
+    .await;
+    let m = manager();
+    let id = m.change(|_| Ok(http(&url))).unwrap().input.id;
+    until(|| !m.catalog().schemas.is_empty()).await;
+    let stop = CancellationToken::new();
+    let client = connection(&m, &id);
+    let output = m
+        .call(&m.catalog(), "mcp__http__echo", &json!({}), &stop, false)
+        .await;
+    assert_eq!(output.output, "done");
+    assert_eq!(count.init.load(Ordering::SeqCst), 2);
+    assert_eq!(count.ready.load(Ordering::SeqCst), 2);
+    assert_eq!(count.pong.load(Ordering::SeqCst), 1);
+    for mode in ["bad", "break", "slow"] {
+        let error = client
+            .call(
+                "echo",
+                &json!({"mode":mode}),
+                &stop,
+                Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains(match mode {
+                "bad" => "идентификатор",
+                "break" => "потеряно",
+                _ => "истекло",
+            }),
+            "{error}"
+        );
+    }
+    assert_eq!(m.list().unwrap()[0].status, "ready");
+    m.delete(&id).unwrap();
+    until(|| count.deleted.load(Ordering::SeqCst) == 1).await;
+    for (path, reason) in [("denied", "401"), ("redirect", "Перенаправление")] {
+        let id = m
+            .change(|_| Ok(http(&format!("{url}/{path}"))))
+            .unwrap()
+            .input
+            .id;
+        until(|| m.list().unwrap()[0].status == "error").await;
+        assert!(
+            m.list().unwrap()[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains(reason)
+        );
+        m.delete(&id).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn legacy_relative_endpoint_and_disconnect() {
+    for status in [StatusCode::NOT_FOUND, StatusCode::METHOD_NOT_ALLOWED] {
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(10);
+        tx.send("event: endpoint\ndata: ./messages?session=1\n\n".into())
+            .await
+            .unwrap();
+        let receiver = Arc::new(Mutex::new(Some(rx)));
+        let get_events = get(move |headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer private-content");
+            assert_eq!(headers["accept"], "text/event-stream");
+            let rx = receiver.lock().unwrap().take().unwrap();
+            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                let frame = rx.recv().await?;
+                if frame == "exit" {
+                    return None;
+                }
+                Some((Ok::<_, std::convert::Infallible>(frame), rx))
+            });
+            sse(Body::from_stream(stream))
+        })
+        .post(move || async move { status });
+        let send = tx.clone();
+        let post_msg = post(move |h: HeaderMap, Json(msg): Json<Value>| {
+            let tx = send.clone();
+            async move {
+                assert_eq!(h["authorization"], "Bearer private-content");
+                let value = match msg["method"].as_str() {
+                    Some("initialize") => json!({"protocolVersion":"2024-11-05"}),
+                    Some("tools/list") => tools(),
+                    Some("tools/call") => json!({"structuredContent":{"legacy":true}}),
+                    _ => return StatusCode::ACCEPTED,
+                };
+                tx.send(format!("event: message\ndata: {}\n\n", reply(&msg, value)))
+                    .await
+                    .unwrap();
+                StatusCode::ACCEPTED
+            }
+        });
+        let url = listen(
+            Router::new()
+                .route("/api/sse", get_events)
+                .route("/api/messages", post_msg),
+        )
+        .await;
+        let m = manager();
+        m.change(|_| Ok(http(&format!("{url}/api/sse")))).unwrap();
+        until(|| !m.catalog().schemas.is_empty()).await;
+        let out = m
+            .call(
+                &m.catalog(),
+                "mcp__http__echo",
+                &json!({}),
+                &CancellationToken::new(),
+                false,
+            )
+            .await;
+        assert_eq!(out.output, r#"{"legacy":true}"#);
+        tx.send("exit".into()).await.unwrap();
+        until(|| m.list().unwrap()[0].status == "error").await;
+        assert!(m.catalog().schemas.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_connecting_server_and_invalid_stdout() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("Node unavailable, skipping stdio test");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = stdio();
+    input.enabled = true;
+    input.config.args.push(format!(
+        "{}/tests/fixtures/mcp-stdio.mjs",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    input.config.env.extend([
+        pair("EVENTS", dir.path().join("events").to_str().unwrap()),
+        pair("MODE", "hang"),
+    ]);
+    let m = manager();
+    let mut saved = m.change(|_| Ok(input)).unwrap().input;
+    let id = saved.id.clone();
+    let old = connection(&m, &id);
+    until(|| old.pending_count() == 1).await;
+    assert_eq!(m.list().unwrap()[0].status, "connecting");
+    saved.config.env.last_mut().unwrap().value = "bad".into();
+    m.change(|_| Ok(saved)).unwrap();
+    until(|| old.pending_count() == 0 && m.list().unwrap()[0].status == "error").await;
+    assert!(old.stop.is_cancelled());
+    assert!(
+        m.list().unwrap()[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("JSON")
+    );
+    assert!(m.catalog().schemas.is_empty());
+    m.delete(&id).unwrap();
+    assert!(m.list().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn http_limits_pages_and_rejects_foreign_legacy_endpoints() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let repeated = post(move |Json(msg): Json<Value>| {
+        let n = calls.clone();
+        async move {
+            let result = match msg["method"].as_str() {
+                Some("initialize") => json!({"protocolVersion":protocol::VERSION}),
+                Some("tools/list") => {
+                    let index = n.fetch_add(1, Ordering::SeqCst);
+                    json!({"tools":[{"name":format!("page{index}")}],"nextCursor":"more"})
+                }
+                _ => return StatusCode::ACCEPTED.into_response(),
+            };
+            Json(reply(&msg, result)).into_response()
+        }
+    });
+    let bad = get(|| async {
+        sse(Body::from(
+            "event: endpoint\ndata: https://example.invalid/messages\n\n",
+        ))
+    })
+    .post(|| async { StatusCode::METHOD_NOT_ALLOWED });
+    let url = listen(Router::new().route("/", repeated).route("/bad", bad)).await;
+    let m = manager();
+    let id = m.change(|_| Ok(http(&url))).unwrap().input.id;
+    until(|| m.catalog().schemas.len() == 10).await;
+    assert_eq!(count.load(Ordering::SeqCst), 10);
+    assert!(
+        m.list().unwrap()[0]
+            .log
+            .as_ref()
+            .unwrap()
+            .contains("предел")
+    );
+    m.delete(&id).unwrap();
+    m.change(|_| Ok(http(&format!("{url}/bad")))).unwrap();
+    until(|| m.list().unwrap()[0].status == "error").await;
+    assert!(m.catalog().schemas.is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_renewal_does_not_leave_a_half_open_session() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let handler = post(move |headers: HeaderMap, Json(msg): Json<Value>| {
+        let calls = calls.clone();
+        async move {
+            match msg["method"].as_str() {
+                Some("initialize") => {
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    if n == 1 {
+                        sleep(Duration::from_secs(5)).await;
+                    }
+                    (
+                        [("mcp-session-id", format!("id{n}"))],
+                        Json(reply(&msg, json!({"protocolVersion":protocol::VERSION}))),
+                    )
+                        .into_response()
+                }
+                Some("tools/list") => Json(reply(&msg, tools())).into_response(),
+                Some("tools/call") if headers["mcp-session-id"] == "id0" => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+                Some("tools/call") => Json(reply(
+                    &msg,
+                    json!({"content":[{"type":"text","text":"restored"}]}),
+                ))
+                .into_response(),
+                _ => StatusCode::ACCEPTED.into_response(),
+            }
+        }
+    });
+    let url = listen(Router::new().route("/", handler)).await;
+    let m = manager();
+    m.change(|_| Ok(http(&url))).unwrap();
+    until(|| !m.catalog().schemas.is_empty()).await;
+    let c = m.catalog();
+    let stop = CancellationToken::new();
+    let args = json!({});
+    let (out, ()) = tokio::join!(m.call(&c, "mcp__http__echo", &args, &stop, false), async {
+        until(|| count.load(Ordering::SeqCst) == 2).await;
+        stop.cancel();
+    });
+    assert_eq!(out.output, "Операция отменена");
+    let out = m
+        .call(
+            &c,
+            "mcp__http__echo",
+            &args,
+            &CancellationToken::new(),
+            false,
+        )
+        .await;
+    assert_eq!(out.output, "restored");
+    assert_eq!(count.load(Ordering::SeqCst), 3);
+}

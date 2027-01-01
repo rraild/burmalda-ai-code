@@ -89,9 +89,10 @@ fn allowed(kind: Kind, name: &str) -> bool {
     }
 }
 
-pub fn schemas(kind: Kind) -> Vec<Value> {
+pub fn schemas(kind: Kind, mcp: &[Value]) -> Vec<Value> {
     tools::schemas()
         .into_iter()
+        .chain(mcp.iter().cloned())
         .filter(|tool| allowed(kind, tool["name"].as_str().unwrap_or_default()))
         .collect()
 }
@@ -122,6 +123,7 @@ pub async fn run(
     args: &Value,
     stop: &CancellationToken,
     task_id: &str,
+    catalog: &crate::mcp::Catalog,
 ) -> Output {
     let spec = match parse(args) {
         Ok(spec) => spec,
@@ -140,6 +142,8 @@ pub async fn run(
         spec.kind == Kind::Explore,
     );
     developer.push_str(&super::context::Context::load(root).prompt_section());
+    let schemas = schemas(spec.kind, &catalog.schemas);
+    prompt::append_mcp(&mut developer, &schemas);
     let input = vec![types::message("user", &spec.prompt)];
     // Child agents compact in memory only: boundaries carry no stored seq.
     let bounds = vec![super::compact::Boundary {
@@ -157,7 +161,8 @@ pub async fn run(
         input,
         stop,
         developer,
-        schemas(spec.kind),
+        schemas,
+        catalog,
         MAX_STEPS,
         true,
         bounds,
@@ -218,13 +223,15 @@ mod tests {
 
     #[test]
     fn child_catalog_excludes_chat_tools_and_explore_is_read_only() {
-        let general = schemas(Kind::General);
+        let mcp = [json!({"name":"mcp__x__y"})];
+        let general = schemas(Kind::General, &mcp);
         let names: Vec<&str> = general
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
         let total = tools::schemas().len();
-        assert_eq!(names.len(), total - 4);
+        assert_eq!(names.len(), total - 4 + mcp.len());
+        assert!(names.contains(&"mcp__x__y"));
         for excluded in ["task", "question", "todowrite", "todoread"] {
             assert!(!names.contains(&excluded), "{excluded}");
         }
@@ -240,7 +247,7 @@ mod tests {
         ] {
             assert!(names.contains(&included), "{included}");
         }
-        let explore = schemas(Kind::Explore);
+        let explore = schemas(Kind::Explore, &mcp);
         let names: Vec<&str> = explore
             .iter()
             .filter_map(|tool| tool["name"].as_str())

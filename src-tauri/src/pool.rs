@@ -306,13 +306,15 @@ mod tests {
         }
     }
     fn fixture() -> Backend {
+        let db = crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         let backend = Backend {
+            mcp: crate::mcp::Manager::new(db.clone()).unwrap(),
             catalog: Default::default(),
             approvals: Default::default(),
             questions: Default::default(),
             grants: Default::default(),
             runs: Default::default(),
-            db: crate::db::Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
+            db,
             attachments: crate::attachments::Store::new(std::env::temp_dir()),
             pending: Default::default(),
             browsers: crate::browser::Manager::new(

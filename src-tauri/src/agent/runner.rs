@@ -82,8 +82,11 @@ pub async fn run(
     bounds: Vec<compact::Boundary>,
     stop: &CancellationToken,
 ) -> Result<()> {
-    let developer = developer_prompt(root, default_workspace, options);
-    let schemas = tools::schemas();
+    let catalog = state.mcp.catalog();
+    let mut schemas = tools::schemas();
+    schemas.extend_from_slice(&catalog.schemas);
+    let mut developer = developer_prompt(root, default_workspace, options);
+    prompt::append_mcp(&mut developer, &schemas);
     run_loop(
         state,
         e,
@@ -94,6 +97,7 @@ pub async fn run(
         stop,
         developer,
         schemas,
+        &catalog,
         50,
         false,
         bounds,
@@ -253,6 +257,7 @@ pub(crate) async fn run_loop(
     stop: &CancellationToken,
     developer: String,
     schemas: Vec<Value>,
+    catalog: &crate::mcp::Catalog,
     max_steps: usize,
     child: bool,
     mut bounds: Vec<compact::Boundary>,
@@ -346,7 +351,10 @@ pub(crate) async fn run_loop(
             let name = call["name"].as_str().unwrap_or_default();
             let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap_or_default())
                 .unwrap_or_default();
-            let start = json!({"type":"tool_call","callId":id,"name":name,"args":args});
+            let mut start = json!({"type":"tool_call","callId":id,"name":name,"args":args});
+            if let Some(reference) = catalog.reference(name) {
+                start["mcp"] = reference;
+            }
             parts.push(start);
             let index = parts.len();
             parts.push(json!({"type":"tool_result","callId":id,"name":name,"output":"Выполнение прервано","isError":true}));
@@ -367,10 +375,23 @@ pub(crate) async fn run_loop(
                 tools::Output::fail("Операция отменена")
             } else if !args.is_object() {
                 tools::Output::fail("Аргументы должны быть объектом JSON")
-            } else if child && matches!(name, "task" | "question" | "todowrite" | "todoread") {
+            } else if crate::mcp::is_tool(name) && !state.mcp.available(catalog, name) {
+                tools::Output::fail(format!("MCP-инструмент {name} больше недоступен"))
+            } else if child && !schemas.iter().any(|schema| schema["name"] == name) {
                 tools::Output::fail("Инструмент недоступен дочернему агенту")
             } else if name == "task" {
-                super::task::run(state, e, root, default_workspace, options, &args, stop, id).await
+                super::task::run(
+                    state,
+                    e,
+                    root,
+                    default_workspace,
+                    options,
+                    &args,
+                    stop,
+                    id,
+                    catalog,
+                )
+                .await
             } else if name == "question" {
                 // Asking the user only reads their decision; it never needs a
                 // permission prompt and is handled before the access checks.
@@ -409,6 +430,11 @@ pub(crate) async fn run_loop(
                 let permitted = options.access.permits(root, name, &args);
                 if !permitted && !state.approve(e, root, name, &args, stop).await {
                     tools::Output::fail("Действие отклонено пользователем")
+                } else if crate::mcp::is_tool(name) {
+                    state
+                        .mcp
+                        .call(catalog, name, &args, stop, options.model.supports_images)
+                        .await
                 } else {
                     let scope = if permitted {
                         options.access
