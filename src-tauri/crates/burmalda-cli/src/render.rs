@@ -226,7 +226,7 @@ impl View {
         let queue = if chat.queued.is_empty() {
             String::new()
         } else {
-            format!("очередь {}  ", chat.queued.len())
+            format!("Ожидают: {} · /queue  ", chat.queued.len())
         };
         row(
             f,

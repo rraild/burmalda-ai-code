@@ -215,6 +215,7 @@ export interface AgentEvent extends Partial<Tool> {
   context?: ContextState
   type:
     | 'run_started'
+    | 'message_injected'
     | 'text_delta'
     | 'reasoning_delta'
     | 'tool_start'

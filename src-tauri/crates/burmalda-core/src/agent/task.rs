@@ -15,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_DESCRIPTION: usize = 200;
 pub const MAX_PROMPT: usize = 20_000;
 pub const MAX_SUMMARY: usize = 20_000;
-const MAX_STEPS: usize = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -163,8 +162,7 @@ pub async fn run(
         developer,
         schemas,
         catalog,
-        MAX_STEPS,
-        true,
+        None,
         bounds,
     ))
     .await;

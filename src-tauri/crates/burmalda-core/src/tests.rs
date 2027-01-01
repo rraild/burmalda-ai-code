@@ -2,6 +2,9 @@ use super::*;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+mod turns;
+pub(crate) type ModelRequest = (Value, tokio::sync::oneshot::Sender<llm::types::Step>);
+
 struct Offline;
 
 impl LinkOpener for Offline {
@@ -117,7 +120,7 @@ async fn offline_run_emits_start_and_finish_and_preserves_queue_on_error() {
             session.clone(),
             id.into(),
             "hello".into(),
-            "offline".into(),
+            id.into(), // A message for a different model must wait for its own turn.
             None,
         )
     };

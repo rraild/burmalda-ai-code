@@ -323,7 +323,7 @@ pub fn account(list: &[Account], key: &str) -> Menu {
 pub fn queue(chat: &Chat) -> Menu {
     let mut m = Menu::new("Очередь");
     if chat.queued.is_empty() {
-        m.note("Очередь пуста. Пока идёт ответ, новые сообщения встают в очередь.")
+        m.note("Очередь пуста. Пока идёт ответ, сообщение для той же модели может уточнить текущую задачу. Если выбрать другую модель, сообщение попадёт в очередь.")
     }
     for q in &chat.queued {
         m.add(

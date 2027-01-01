@@ -1,5 +1,6 @@
 pub mod compact;
 pub mod context;
+mod followups;
 pub mod mentions;
 mod prompt;
 pub mod question;

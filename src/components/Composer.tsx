@@ -628,7 +628,7 @@ export function Composer({
     setCaret(useChat.getState().chats[id]?.draft.length ?? 0)
   }, [id])
   return (
-    <div className="composer-wrap">
+    <>
       {approval && <Approval key={approval.requestId} event={approval} />}
       <PlanPanel key={id} id={id} />
       <QueuePanel id={id} disabled={disabled} />
@@ -894,8 +894,8 @@ export function Composer({
           <button
             type="button"
             className="send"
-            title={run || pending ? 'В очередь (Enter)' : 'Отправить (Enter)'}
-            aria-label={run || pending ? 'Поставить сообщение в очередь' : 'Отправить сообщение'}
+            title={run || pending ? 'Уточнить текущую задачу (Enter)' : 'Отправить (Enter)'}
+            aria-label={run || pending ? 'Уточнить текущую задачу' : 'Отправить сообщение'}
             onClick={send}
             disabled={
               disabled || (!draft.trim() && !attachmentsList.length) || active
@@ -913,6 +913,6 @@ export function Composer({
           </div>
         </div>
       )}
-    </div>
+    </>
   )
 }

@@ -167,9 +167,9 @@ async fn failed_turn_leaves_a_persistent_queue_for_manual_send() {
     };
     let (engine, mut events) = profile.engine();
     let id = engine.sessions_create(None).unwrap();
-    // As in core, enqueue both before yielding to the first run's worker.
+    // Switching models requires a separate turn, not live injection.
     let send =
-        |mid: &str| engine.send_message(id.clone(), mid.into(), mid.into(), "offline".into(), None);
+        |mid: &str| engine.send_message(id.clone(), mid.into(), mid.into(), mid.into(), None);
     send("first").await.unwrap();
     assert_eq!(send("next").await.unwrap()["status"], "queued");
     timeout(Duration::from_secs(5), async {

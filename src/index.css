@@ -116,6 +116,8 @@ body {
   flex-shrink: 0;
 }
 .shell {
+  /* Decorative glass below the sidebar must not scroll the window on focus. */
+  overflow: clip;
   height: calc(100dvh - var(--titlebar));
   display: grid;
   grid-template-rows: var(--bar) minmax(0, 1fr);
@@ -359,11 +361,18 @@ main {
 }
 .messages {
   flex: 1;
+  display: flex;
+  flex-direction: column;
   overflow: auto;
   min-height: 0;
+  scrollbar-gutter: stable both-edges;
+}
+.message-history {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
   padding: 32px;
   overflow-wrap: anywhere;
-  scrollbar-gutter: stable both-edges;
 }
 .messages:focus-visible {
   outline: none;
@@ -534,6 +543,11 @@ article {
   tab-size: 4;
 }
 .composer-wrap {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg);
+  scrollbar-width: none;
   padding: 8px 32px 24px;
   display: flex;
   flex-direction: column;
@@ -689,6 +703,9 @@ article {
   color: var(--muted);
 }
 .composer-actions {
+  /* Keep oversized glass canvases out of the scroll area, leaving room for focus rings. */
+  overflow-y: clip;
+  overflow-clip-margin: 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -731,7 +748,7 @@ article {
   color: var(--on-accent);
 }
 .empty {
-  min-height: 100%;
+  flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1393,7 +1410,7 @@ select option {
   }
 }
 @container (max-width: 740px) {
-  .messages {
+  .message-history {
     padding: 20px 16px;
   }
   .composer-wrap {
@@ -1404,7 +1421,7 @@ select option {
   :root {
     --bar: 52px;
   }
-  .messages {
+  .message-history {
     padding-block: 16px;
   }
   .composer-wrap {
@@ -1734,6 +1751,15 @@ dialog.lightbox::backdrop {
   overflow: hidden;
   color: var(--soft);
   font-size: 13px;
+}
+.plan.collapsed {
+  flex-shrink: 0;
+}
+.plan:not(.collapsed) {
+  /* Let the list scroll instead of clipping it when the composer reaches its height limit. */
+  display: flex;
+  flex-direction: column;
+  min-height: 96px;
 }
 .plan-head {
   display: flex;

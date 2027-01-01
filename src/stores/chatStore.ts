@@ -16,7 +16,7 @@ import type {
 
 type Chat = {
   messages: Message[]
-  queue: Message[]
+  queue: (Message & { delivering?: boolean })[]
   attachments: Attachment[]
   todos: Todo[]
   run?: string
@@ -100,9 +100,22 @@ export const useChat = create<Chats>((set, get) => ({
     const attachments = files.map((a) => a.id)
     const queue = chat.queue ?? []
     if (chat.run || chat.pending || queue.length) {
-      get().patch(id, { draft: '', attachments: [], queue: [...queue, { ...user, status: 'queued' }] })
+      get().patch(id, {
+        draft: '',
+        attachments: [],
+        queue: [...queue, { ...user, status: 'queued', delivering: true }],
+      })
       try {
-        await call('send_message', { sessionId: id, messageId, text, model, attachments })
+        const result = await call<{ status: string }>('send_message', {
+          sessionId: id, messageId, text, model, attachments,
+        })
+        if (result.status === 'queued') {
+          const current = get().chats[id]
+          if (current)
+            get().patch(id, {
+              queue: current.queue.map((m) => (m.id === messageId ? { ...m, delivering: false } : m)),
+            })
+        }
       } catch (e) {
         const current = get().chats[id] ?? blank
         get().patch(id, {
@@ -248,19 +261,22 @@ export const useChat = create<Chats>((set, get) => ({
     if (!chat) return
     const update = (data: Partial<Chat>) => get().patch(id, data)
     if (e.type === 'todo_update') return update({ todos: e.todos ?? [] })
-    if (e.type === 'run_started') {
+    if (e.type === 'run_started' || e.type === 'message_injected') {
+      if (e.type === 'message_injected' && e.runId !== chat.run) return
       let messages = chat.messages
       let queue = chat.queue ?? []
       if (e.messageId) {
         const queued = queue.find((m) => m.id === e.messageId)
         if (queued) {
           queue = queue.filter((m) => m.id !== queued.id)
+          const tail = messages.at(-1)
+          if (tail?.role === 'assistant' && !tail.parts.length) messages = messages.slice(0, -1)
           messages = [
             ...messages,
             { ...queued, status: 'sent' },
             { ...message('assistant', []), model: e.model },
           ]
-        } else {
+        } else if (e.type === 'run_started') {
           const index = messages.findIndex((m) => m.id === e.messageId)
           const next = index >= 0 ? messages[index + 1] : undefined
           if (index >= 0 && (!next || next.role !== 'assistant')) {
@@ -292,8 +308,15 @@ export const useChat = create<Chats>((set, get) => ({
     }
     if (e.type === 'account_switch')
       return get().notify(`${e.reason} на ${e.fromEmail} — переключение на ${e.toEmail}`)
-    const messages = chat.messages.slice(),
-      last = messages.at(-1)
+    // A tool (including a child agent) may still be running above a follow-up.
+    const messages = chat.messages.slice()
+    const owner = e.taskId ?? (e.type === 'tool_output' || e.type === 'tool_end' ? e.callId : undefined)
+    const messageIndex = owner
+      ? lastIndex(messages, (m) =>
+          m.parts.some((part) => part.type === 'tool_call' && part.callId === owner),
+        )
+      : messages.length - 1
+    const last = messages[messageIndex]
     if (!last) return
     const parts = last.parts.slice(),
       p = parts.at(-1)
@@ -333,7 +356,7 @@ export const useChat = create<Chats>((set, get) => ({
         return
       }
       parts[index] = { ...tool, child }
-      messages[messages.length - 1] = { ...last, parts }
+      messages[messageIndex] = { ...last, parts }
       update({ messages })
       return
     }
@@ -380,6 +403,7 @@ export const useChat = create<Chats>((set, get) => ({
         // A stop during summarization leaves the compacting flag set otherwise.
         update({
           run: undefined,
+          queue: chat.queue.map((m) => ({ ...m, delivering: false })),
           pending: false,
           approval: undefined,
           question: undefined,
@@ -393,7 +417,7 @@ export const useChat = create<Chats>((set, get) => ({
       default:
         return
     }
-    messages[messages.length - 1] = { ...last, parts }
+    messages[messageIndex] = { ...last, parts }
     update({ messages })
   },
 }))

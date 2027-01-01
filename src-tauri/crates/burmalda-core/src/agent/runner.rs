@@ -81,6 +81,7 @@ pub async fn run(
     input: Vec<Value>,
     bounds: Vec<compact::Boundary>,
     stop: &CancellationToken,
+    inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
     let catalog = state.mcp.catalog();
     let mut schemas = tools::schemas();
@@ -98,8 +99,7 @@ pub async fn run(
         developer,
         schemas,
         &catalog,
-        50,
-        false,
+        Some(inbox),
         bounds,
     )
     .await
@@ -258,10 +258,17 @@ pub(crate) async fn run_loop(
     developer: String,
     schemas: Vec<Value>,
     catalog: &crate::mcp::Catalog,
-    max_steps: usize,
-    child: bool,
+    inbox: Option<tokio::sync::mpsc::UnboundedReceiver<String>>,
     mut bounds: Vec<compact::Boundary>,
 ) -> Result<String> {
+    let child = inbox.is_none();
+    let mut live = super::followups::Followups {
+        state,
+        events: e,
+        options,
+        stop,
+        inbox,
+    };
     let model = &options.model.id;
     input.insert(0, types::message("developer", &developer));
     for bound in &mut bounds {
@@ -288,7 +295,10 @@ pub(crate) async fn run_loop(
     }
     let show_browser = state.db.settings().is_ok_and(|s| s.show_browser);
     let mut turn = crate::llm::codex::TurnState::default();
-    for _ in 0..max_steps {
+    loop {
+        if stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         if compact::should_compact(context_tokens, limit) {
             match compact_now(
                 state,
@@ -310,9 +320,11 @@ pub(crate) async fn run_loop(
         }
         let mut step = Step::default();
         let body = types::request(&e.session, model, options.effort, &input, &schemas);
+        let mut redirect = None;
         let outcome = tokio::select! {
             biased;
             _=stop.cancelled()=>Err(Error::Cancelled),
+            id = live.next() => { redirect = Some(id); Ok(()) },
             result=state.respond(e,&body,&mut step,&mut turn,crate::pool::AccountPolicy::Normal)=>result,
         };
         let final_text = step.text.clone();
@@ -323,7 +335,7 @@ pub(crate) async fn run_loop(
         if !step.text.is_empty() {
             parts.push(json!({"type":"text","text":step.text}))
         }
-        if outcome.is_err() {
+        if outcome.is_err() || redirect.is_some() {
             // A partial message is replayable; unmatched partial function calls are not.
             step.output.clear();
             if !step.text.is_empty() {
@@ -363,108 +375,13 @@ pub(crate) async fn run_loop(
         // Commit the raw turn and a paired result for every call before side effects.
         // Even an unexpected exit while a command runs leaves valid replay input.
         // Child agents keep their transcript in memory only.
-        let key = if child {
+        let key = if child || (redirect.is_some() && parts.len() == 1) {
             None
         } else {
             Some(state.db.append(&e.session, "assistant", &parts, model)?)
         };
-        let called = !calls.is_empty();
-        for (index, id, name, args) in calls {
-            e.emit("tool_start", parts[index - 1].clone());
-            let result = if stop.is_cancelled() {
-                tools::Output::fail("Операция отменена")
-            } else if !args.is_object() {
-                tools::Output::fail("Аргументы должны быть объектом JSON")
-            } else if crate::mcp::is_tool(name) && !state.mcp.available(catalog, name) {
-                tools::Output::fail(format!("MCP-инструмент {name} больше недоступен"))
-            } else if child && !schemas.iter().any(|schema| schema["name"] == name) {
-                tools::Output::fail("Инструмент недоступен дочернему агенту")
-            } else if name == "task" {
-                super::task::run(
-                    state,
-                    e,
-                    root,
-                    default_workspace,
-                    options,
-                    &args,
-                    stop,
-                    id,
-                    catalog,
-                )
-                .await
-            } else if name == "question" {
-                // Asking the user only reads their decision; it never needs a
-                // permission prompt and is handled before the access checks.
-                state.ask(e, &args, stop).await
-            } else if name == "todowrite" {
-                crate::agent::todos::write(state, e, &args)
-            } else if name == "todoread" {
-                crate::agent::todos::read(state, e)
-            } else if is_browser(name) {
-                let approver = if options.access == tools::access::Access::Ask {
-                    Some(crate::browser::Approver::backend(
-                        state.clone(),
-                        e.session.clone(),
-                        e.run.clone(),
-                        root.to_owned(),
-                        stop.clone(),
-                    ))
-                } else {
-                    None
-                };
-                state
-                    .browsers
-                    .execute(
-                        &e.session,
-                        show_browser,
-                        options.access,
-                        approver,
-                        name,
-                        &args,
-                        stop,
-                        options.model.supports_images,
-                    )
-                    .await
-                    .unwrap_or_else(|error| tools::Output::fail(format!("{error:#}")))
-            } else {
-                let permitted = options.access.permits(root, name, &args);
-                if !permitted && !state.approve(e, root, name, &args, stop, catalog).await {
-                    tools::Output::fail("Действие отклонено пользователем")
-                } else if crate::mcp::is_tool(name) {
-                    state
-                        .mcp
-                        .call(catalog, name, &args, stop, options.model.supports_images)
-                        .await
-                } else {
-                    let scope = if permitted {
-                        options.access
-                    } else {
-                        tools::access::Access::Ask
-                    };
-                    // Journal the pre-change state of files this tool may touch
-                    // so the turn can be undone later, including child agents.
-                    let capture =
-                        crate::undo::prepare(&e.session, &e.run, root, name, &args, scope);
-                    let result = tools::run(root, name, &args, stop, scope, |chunk| {
-                        e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
-                    })
-                    .await;
-                    if let Some(capture) = capture {
-                        crate::undo::commit(&state.db, capture);
-                    }
-                    result
-                }
-            };
-            let mut end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
-            if !result.images.is_empty() {
-                end["images"] = json!(result.images);
-            }
-            e.emit("tool_end", end.clone());
-            if let Some(ref key) = key {
-                state.db.result(key, index, &end)?;
-            }
-            parts[index] = end;
-        }
+        // Replay paired placeholders before starting tools. A follow-up can
+        // now be appended at the same position in memory and on disk.
         let replay_start = input.len();
         replay(&mut input, &parts);
         if input.len() > replay_start {
@@ -477,6 +394,129 @@ pub(crate) async fn run_loop(
                 user: false,
             });
         }
+        if let Some(id) = redirect {
+            live.accept(id, &mut input, &mut bounds).await?;
+            context_tokens =
+                context_tokens.saturating_add(compact::estimate_tokens(&input[replay_start..]));
+            continue;
+        }
+        let called = !calls.is_empty();
+        let after_calls = input.len();
+        let results_start = after_calls - calls.len();
+        for item in &mut input[results_start..] {
+            item["output"] = json!("Инструмент ещё работает, результат пока неизвестен.");
+        }
+        for (i, (index, id, name, args)) in calls.into_iter().enumerate() {
+            e.emit("tool_start", parts[index - 1].clone());
+            let redirected = input.len() > after_calls;
+            let work = async {
+                if stop.is_cancelled() {
+                    tools::Output::fail("Операция отменена")
+                } else if redirected {
+                    tools::Output::fail("Вызов пропущен: пользователь уточнил задачу")
+                } else if !args.is_object() {
+                    tools::Output::fail("Аргументы должны быть объектом JSON")
+                } else if crate::mcp::is_tool(name) && !state.mcp.available(catalog, name) {
+                    tools::Output::fail(format!("MCP-инструмент {name} больше недоступен"))
+                } else if child && !schemas.iter().any(|schema| schema["name"] == name) {
+                    tools::Output::fail("Инструмент недоступен дочернему агенту")
+                } else if name == "task" {
+                    super::task::run(
+                        state,
+                        e,
+                        root,
+                        default_workspace,
+                        options,
+                        &args,
+                        stop,
+                        id,
+                        catalog,
+                    )
+                    .await
+                } else if name == "question" {
+                    // Asking the user only reads their decision; it never needs a
+                    // permission prompt and is handled before the access checks.
+                    state.ask(e, &args, stop).await
+                } else if name == "todowrite" {
+                    crate::agent::todos::write(state, e, &args)
+                } else if name == "todoread" {
+                    crate::agent::todos::read(state, e)
+                } else if is_browser(name) {
+                    let approver = if options.access == tools::access::Access::Ask {
+                        Some(crate::browser::Approver::backend(
+                            state.clone(),
+                            e.session.clone(),
+                            e.run.clone(),
+                            root.to_owned(),
+                            stop.clone(),
+                        ))
+                    } else {
+                        None
+                    };
+                    state
+                        .browsers
+                        .execute(
+                            &e.session,
+                            show_browser,
+                            options.access,
+                            approver,
+                            name,
+                            &args,
+                            stop,
+                            options.model.supports_images,
+                        )
+                        .await
+                        .unwrap_or_else(|error| tools::Output::fail(format!("{error:#}")))
+                } else {
+                    let permitted = options.access.permits(root, name, &args);
+                    if !permitted && !state.approve(e, root, name, &args, stop, catalog).await {
+                        tools::Output::fail("Действие отклонено пользователем")
+                    } else if crate::mcp::is_tool(name) {
+                        state
+                            .mcp
+                            .call(catalog, name, &args, stop, options.model.supports_images)
+                            .await
+                    } else {
+                        let scope = if permitted {
+                            options.access
+                        } else {
+                            tools::access::Access::Ask
+                        };
+                        // Journal the pre-change state of files this tool may touch
+                        // so the turn can be undone later, including child agents.
+                        let capture =
+                            crate::undo::prepare(&e.session, &e.run, root, name, &args, scope);
+                        let result = tools::run(root, name, &args, stop, scope, |chunk| {
+                            e.emit("tool_output", json!({"callId":id,"chunk":chunk}))
+                        })
+                        .await;
+                        if let Some(capture) = capture {
+                            crate::undo::commit(&state.db, capture);
+                        }
+                        result
+                    }
+                }
+            };
+            let (result, steering) = live.during_tool(work, &mut input, &mut bounds).await;
+            let mut end = json!({"type":"tool_result","callId":id,"name":name,"output":result.output,"isError":result.error,"diff":result.diff});
+            if !result.images.is_empty() {
+                end["images"] = json!(result.images);
+            }
+            e.emit("tool_end", end.clone());
+            if let Some(ref key) = key {
+                state.db.result(key, index, &end)?;
+            }
+            input[results_start + i]["output"] = tool_output(&end);
+            steering?;
+        }
+        // Provider usage ends at the model output. Count tool results and live
+        // messages before deciding whether the next request needs compaction.
+        let added = if usage_tokens(&step.usage).is_some() {
+            results_start
+        } else {
+            replay_start
+        };
+        context_tokens = context_tokens.saturating_add(compact::estimate_tokens(&input[added..]));
         outcome?;
         if stop.is_cancelled() {
             return Err(Error::Cancelled);
@@ -485,7 +525,4 @@ pub(crate) async fn run_loop(
             return Ok(final_text);
         }
     }
-    Err(err(format!(
-        "Выполнено {max_steps} шагов. Чтобы продолжить, отправьте новое сообщение."
-    )))
 }

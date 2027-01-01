@@ -289,7 +289,7 @@ impl Engine {
 
     pub async fn sessions_access(&self, session_id: String, access: Access) -> Result<()> {
         let runs = self.runs.lock().await;
-        if runs.values().any(|(id, _)| id == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой доступа"));
         }
         if self.db.conn()?.execute(
@@ -309,7 +309,7 @@ impl Engine {
         workspace_id: Option<String>,
     ) -> Result<()> {
         let runs = self.runs.lock().await;
-        if runs.values().any(|(s, _)| s == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой папки"));
         }
         let workspace_id = match workspace_id {
@@ -344,7 +344,7 @@ impl Engine {
         message_id: Option<String>,
     ) -> Result<String> {
         let runs = self.runs.lock().await;
-        if runs.values().any(|(id, _)| id == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Дождитесь окончания ответа или остановите генерацию"));
         }
         self.db
@@ -353,7 +353,7 @@ impl Engine {
 
     pub async fn sessions_delete(&self, session_id: String) -> Result<()> {
         let runs = self.runs.lock().await;
-        if runs.values().any(|(s, _)| s == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Сначала остановите генерацию"));
         }
         self.browsers.close(&session_id).await;
@@ -430,13 +430,19 @@ impl Engine {
     }
 
     pub async fn cancel_run(&self, run_id: String) -> Result<()> {
-        if let Some((_, token)) = self.runs.lock().await.get(&run_id) {
-            token.cancel()
+        if let Some(run) = self.runs.lock().await.get(&run_id) {
+            run.token.cancel()
         }
         Ok(())
     }
 }
-type Runs = std::collections::HashMap<String, (String, CancellationToken)>;
+pub(crate) struct ActiveRun {
+    session: String,
+    pub(crate) token: CancellationToken,
+    model: String,
+    inbox: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+}
+pub(crate) type Runs = std::collections::HashMap<String, ActiveRun>;
 type RunOptions = crate::agent::runner::Options;
 type Bounds = Vec<crate::agent::compact::Boundary>;
 
@@ -472,7 +478,7 @@ async fn prepare(
 
 // Appends the new user message to the model input and tracks its stored seq so
 // a later compaction can replace it with a summary.
-fn push_user(
+pub(crate) fn push_user(
     state: &Engine,
     input: &mut Vec<Value>,
     bounds: &mut Bounds,
@@ -496,6 +502,7 @@ struct Started {
     model: String,
     events: Events,
     token: CancellationToken,
+    inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
     root: std::path::PathBuf,
     default_workspace: bool,
     options: RunOptions,
@@ -527,7 +534,16 @@ fn register(state: &Engine, runs: &mut Runs, turn: Launch) -> Started {
     } = turn;
     let run_id = db::id();
     let token = CancellationToken::new();
-    runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
+    let (tx, inbox) = tokio::sync::mpsc::unbounded_channel();
+    runs.insert(
+        run_id.clone(),
+        ActiveRun {
+            session: session_id.clone(),
+            token: token.clone(),
+            model: model.clone(),
+            inbox: Some(tx),
+        },
+    );
     Started {
         events: Events {
             sink: state.events.clone(),
@@ -539,6 +555,7 @@ fn register(state: &Engine, runs: &mut Runs, turn: Launch) -> Started {
         message_id,
         model,
         token,
+        inbox,
         root,
         default_workspace,
         options,
@@ -554,6 +571,7 @@ fn launch(state: Arc<Engine>, started: Started) {
         model,
         events: e,
         token: stop,
+        inbox,
         root,
         default_workspace,
         options,
@@ -574,6 +592,7 @@ fn launch(state: Arc<Engine>, started: Started) {
             input,
             bounds,
             &stop,
+            inbox,
         )
         .await;
         // The agent browser lives for one turn only: close it and remove its
@@ -705,8 +724,8 @@ impl Engine {
         // `file` parts, so queued messages keep the same snapshot of their context.
         let mentioned = crate::agent::mentions::file_parts(&root, &text);
         let mut runs = self.runs.lock().await;
-        let busy = runs.values().any(|(id, _)| id == &session_id)
-            || !self.db.queued(&session_id)?.is_empty();
+        let active = runs.values().find(|r| r.session == session_id);
+        let busy = active.is_some() || !self.db.queued(&session_id)?.is_empty();
         let files = self.take_pending(&session_id, &ids).await?;
         let mut parts = user_parts(&text, &files);
         parts.extend(mentioned);
@@ -717,6 +736,16 @@ impl Engine {
             {
                 self.restore_pending(&session_id, files).await;
                 return Err(e);
+            }
+            // SQLite owns the message until the running agent accepts it. If the
+            // worker has exited, normal end-of-run promotion still handles it.
+            if let Some(run) = active
+                && run.model == model
+                && !run.token.is_cancelled()
+                && let Some(tx) = &run.inbox
+                && tx.send(message_id.clone()).is_ok()
+            {
+                return Ok(json!({"messageId":message_id, "status":"forwarded"}));
             }
             return Ok(json!({"messageId": message_id, "status": "queued"}));
         }
@@ -775,14 +804,22 @@ impl Engine {
             return Err(err("Выберите модель и введите сообщение"));
         }
         let mut runs = self.runs.lock().await;
-        if runs.values().any(|(id, _)| id == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Дождитесь окончания ответа или остановите генерацию"));
         }
         let (root, default_workspace, options, mut input, mut bounds) =
             prepare(self, &session_id, &model).await?;
         let run_id = db::id();
         let token = CancellationToken::new();
-        runs.insert(run_id.clone(), (session_id.clone(), token.clone()));
+        runs.insert(
+            run_id.clone(),
+            ActiveRun {
+                session: session_id.clone(),
+                token: token.clone(),
+                model,
+                inbox: None,
+            },
+        );
         drop(runs);
         let events = Events {
             sink: self.events.clone(),
@@ -835,7 +872,7 @@ impl Engine {
         run_id: Option<String>,
     ) -> Result<crate::undo::UndoResult> {
         let runs = self.runs.lock().await;
-        if runs.values().any(|(id, _)| id == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Дождитесь окончания ответа или остановите генерацию"));
         }
         crate::undo::apply(&self.db, &session_id, run_id.as_deref())
@@ -847,7 +884,7 @@ impl Engine {
         message_id: String,
     ) -> Result<Value> {
         let mut runs = self.runs.lock().await;
-        if runs.values().any(|(id, _)| id == &session_id) {
+        if runs.values().any(|run| run.session == session_id) {
             return Err(err("Дождитесь окончания текущего ответа"));
         }
         let queued = self.db.queued(&session_id)?;
