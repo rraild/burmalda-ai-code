@@ -1,3 +1,4 @@
+import { useOptionDrag } from './useOptionDrag'
 import { mcpRef } from '../lib/mcp'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Shield, ShieldCheck, ShieldAlert, Check, ChevronDown } from 'lucide-react'
@@ -43,6 +44,7 @@ export function AccessPicker({
   defaults?: boolean
 }) {
   const { name, brief, icon: Icon } = choices[value]
+  const drag = useOptionDrag('.access-item', disabled)
   const [warning, warn] = useState(false)
   return (
     <>
@@ -57,7 +59,7 @@ export function AccessPicker({
           <span className="access-label">{defaults ? name : brief}</span>
           <ChevronDown />
         </GlassDropdownMenuTrigger>
-        <GlassDropdownMenuContent align="start" className="access-menu">
+        <GlassDropdownMenuContent align="start" className="access-menu" {...drag}>
           {(Object.keys(choices) as Access[]).map((key) => {
             const { name, icon: Icon, info } = choices[key]
             return (

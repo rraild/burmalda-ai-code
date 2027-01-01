@@ -26,6 +26,7 @@ export function ModelPicker({
   if (!current) options.unshift({ value: model, label: modelName(model) })
   return (
     <GlassSelect
+      dragSelect
       label="Модель"
       className="model-select"
       value={model}
