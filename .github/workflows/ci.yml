@@ -60,3 +60,85 @@ jobs:
           if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
           ./.github/scripts/test-cli-install.ps1 -Installer $installer[0].FullName -Cli src-tauri/target/debug/burmalda.exe
           if ($LASTEXITCODE) { throw 'CLI installation test failed' }
+
+  macos:
+    name: macOS arm64 CI
+    runs-on: macos-15
+    timeout-minutes: 55
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a native Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-on-failure: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsc --noEmit
+      - run: pnpm build
+      - run: node --test tests/*.test.mjs
+      - name: Check desktop, core, CLI and examples
+        working-directory: src-tauri
+        run: |
+          cargo fmt --all --check
+          cargo check --locked --workspace --all-targets
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace --all-targets
+      - name: Build and smoke-test the CLI
+        working-directory: src-tauri
+        run: |
+          cargo build --locked -p burmalda-cli --target "$TARGET" --release
+          cli="target/$TARGET/release/burmalda"
+          test "$(lipo -archs "$cli")" = arm64
+          "$cli" --help
+          tar -czf burmalda-cli-macos-arm64.tar.gz -C "target/$TARGET/release" burmalda
+      - name: Build app and DMG (ad hoc on PRs)
+        env:
+          APPLE_CERTIFICATE: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ github.event_name == 'push' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ github.event_name == 'push' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ github.event_name == 'push' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'push' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          if [[ -z "$APPLE_CERTIFICATE" || -z "$APPLE_CERTIFICATE_PASSWORD" || -z "$APPLE_SIGNING_IDENTITY" ||
+                -z "$APPLE_ID" || -z "$APPLE_PASSWORD" || -z "$APPLE_TEAM_ID" ]]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+            export APPLE_SIGNING_IDENTITY=-
+          fi
+          pnpm tauri build --ci --target "$TARGET" -- --locked
+      - name: Verify the app and disk image
+        working-directory: src-tauri
+        run: |
+          bundle="target/$TARGET/release/bundle"
+          app="$bundle/macos/Burmalda AI Code.app"
+          binary=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+          file "$app/Contents/MacOS/$binary"
+          test "$(lipo -archs "$app/Contents/MacOS/$binary")" = arm64
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "$bundle"/dmg/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burmalda-macos-arm64-dmg
+          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burmalda-cli-macos-arm64
+          path: src-tauri/burmalda-cli-macos-arm64.tar.gz
+          if-no-files-found: error
