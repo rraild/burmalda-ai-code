@@ -17,7 +17,7 @@ pub struct Pair {
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Transport {
     pub transport: String,
     pub command: String,
@@ -25,6 +25,7 @@ pub struct Transport {
     pub env: Vec<Pair>,
     pub url: String,
     pub headers: Vec<Pair>,
+    pub disabled_tools: Vec<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -39,6 +40,8 @@ pub struct ServerInput {
 
 impl Transport {
     pub fn validate(&mut self) -> Result<()> {
+        self.disabled_tools.sort();
+        self.disabled_tools.dedup();
         match self.transport.as_str() {
             "stdio" => {
                 self.url.clear();

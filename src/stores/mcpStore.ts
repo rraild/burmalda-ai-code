@@ -9,6 +9,7 @@ type McpState = {
   save: (input: McpInput) => Promise<void>
   remove: (id: string) => Promise<void>
   setEnabled: (id: string, enabled: boolean) => Promise<void>
+  setToolEnabled: (id: string, tool: string, enabled: boolean) => Promise<void>
   reconnect: (id: string) => Promise<void>
 }
 
@@ -42,6 +43,8 @@ export const useMcp = create<McpState>((set, get) => {
     },
     remove: (id) => change('mcp_server_delete', { id }),
     setEnabled: (id, enabled) => change('mcp_server_set_enabled', { id, enabled }),
+    setToolEnabled: (id, tool, enabled) =>
+      change('mcp_server_set_tool_enabled', { id, tool, enabled }),
     reconnect: (id) => change('mcp_server_reconnect', { id }),
   }
 })

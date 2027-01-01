@@ -1036,6 +1036,8 @@ dialog.approval {
   padding-left: 12px;
   margin: 12px 0;
 }
+.mcp-tool[data-disabled='true'] :is(code, small) { opacity: 0.65; }
+.mcp-tool .mcp-line code { min-width: 0; }
 .mcp-switch {
   min-height: 40px;
   font-size: 13px;

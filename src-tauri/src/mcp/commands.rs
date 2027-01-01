@@ -25,6 +25,18 @@ pub async fn mcp_server_set_enabled(
     Ok(view)
 }
 #[tauri::command]
+pub async fn mcp_server_set_tool_enabled(
+    state: State<'_, Backend>,
+    id: String,
+    tool: String,
+    enabled: bool,
+) -> Result<ServerView> {
+    let mut grants = state.grants.lock().await;
+    let view = state.mcp.set_tool_enabled(&id, &tool, enabled)?;
+    grants.clear();
+    Ok(view)
+}
+#[tauri::command]
 pub async fn mcp_server_reconnect(state: State<'_, Backend>, id: String) -> Result<ServerView> {
     let mut grants = state.grants.lock().await;
     let view = state.mcp.toggle(&id, None)?;

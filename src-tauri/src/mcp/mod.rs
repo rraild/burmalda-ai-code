@@ -55,6 +55,12 @@ impl Drop for Server {
     }
 }
 impl Server {
+    fn enabled_tools(&self) -> impl Iterator<Item = &Tool> {
+        self.tools
+            .iter()
+            .flatten()
+            .filter(|t| !self.input.config.disabled_tools.contains(&t.name))
+    }
     fn view(&self) -> ServerView {
         let status = if self.input.config.transport.is_empty() {
             "error"
@@ -80,7 +86,7 @@ impl Server {
         ServerView {
             input: self.input.clone(),
             status,
-            tools_count: tools.len(),
+            tools_count: self.enabled_tools().count(),
             tools,
             error: self.error.clone(),
             log: (!log.is_empty()).then_some(log),
@@ -115,10 +121,11 @@ struct Registry {
 }
 impl Registry {
     fn rebuild(&mut self) {
-        let (entries, mut warnings) =
-            protocol::catalog(self.servers.iter().filter_map(|(id, s)| {
-                Some((id.as_str(), s.input.name.as_str(), s.tools.as_deref()?))
-            }));
+        let (entries, mut warnings) = protocol::catalog(
+            self.servers
+                .iter()
+                .map(|(id, s)| (id.as_str(), s.input.name.as_str(), s.enabled_tools())),
+        );
         for (id, s) in &mut self.servers {
             s.warning = warnings.remove(id)
         }
@@ -308,6 +315,34 @@ impl Manager {
         self.install(&mut state, input, None);
         state.rebuild();
         let view = state.servers[&id].view();
+        drop(state);
+        self.0.emit();
+        Ok(view)
+    }
+    fn set_tool_enabled(&self, id: &str, tool: &str, enabled: bool) -> Result<ServerView> {
+        self.ensure_loaded()?;
+        let mut state = self.0.state.lock().unwrap();
+        let server = state
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| err("MCP-сервер не найден"))?;
+        let tools = server
+            .tools
+            .as_ref()
+            .ok_or_else(|| err("Список инструментов ещё не получен"))?;
+        if !tools.iter().any(|t| t.name == tool) {
+            return Err(err("Инструмент не найден"));
+        }
+        let mut input = server.input.clone();
+        let disabled = &mut input.config.disabled_tools;
+        disabled.retain(|name| name != tool);
+        if !enabled {
+            disabled.push(tool.to_owned());
+        }
+        self.0.db.mcp_save(&mut input)?;
+        server.input = input;
+        state.rebuild();
+        let view = state.servers[id].view();
         drop(state);
         self.0.emit();
         Ok(view)

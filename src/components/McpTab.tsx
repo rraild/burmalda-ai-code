@@ -19,6 +19,7 @@ const initial: McpInput = {
   env: [],
   url: '',
   headers: [],
+  disabledTools: [],
 }
 
 function SecretRows({
@@ -113,6 +114,7 @@ function Editor({ value, close }: { value: McpInput; close: () => void }) {
             id,
             name,
             enabled,
+            disabledTools: form.disabledTools,
             transport,
             command: http ? '' : command,
             args: http ? [] : args.split('\n').filter((arg) => arg.trim().length > 0),
@@ -212,7 +214,7 @@ function Editor({ value, close }: { value: McpInput; close: () => void }) {
 }
 
 function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
-  const { remove, setEnabled, reconnect } = useMcp()
+  const { remove, setEnabled, setToolEnabled, reconnect } = useMcp()
   const [confirm, ask] = useState(false)
   const [busy, setBusy] = useState(false)
   async function run(action: Promise<void>) {
@@ -253,15 +255,35 @@ function Server({ server: s, edit }: { server: McpServer; edit: () => void }) {
           {s.error}
         </div>
       )}
-      {s.toolsCount ? (
+      {s.tools.length ? (
         <details>
-          <summary>Инструментов: {s.toolsCount}</summary>
-          {s.tools.map((tool) => (
-            <div className="mcp-tool" key={tool.name}>
-              <code>{tool.name}</code>
-              {tool.description && <small>{tool.description}</small>}
-            </div>
-          ))}
+          <summary>
+            {s.toolsCount === s.tools.length
+              ? `Инструментов: ${s.toolsCount}`
+              : `Инструменты: ${s.toolsCount} из ${s.tools.length}`}
+          </summary>
+          {s.tools.map((tool) => {
+            const enabled = !s.disabledTools.includes(tool.name)
+            return (
+              <div className="mcp-tool" key={tool.name} data-disabled={!enabled}>
+                <div className="mcp-line">
+                  <code>{tool.name}</code>
+                  <label className="mcp-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={`Доступен инструмент ${tool.name}`}
+                      checked={enabled}
+                      disabled={busy}
+                      onChange={(e) => void run(setToolEnabled(s.id, tool.name, e.target.checked))}
+                    />
+                    Доступен
+                  </label>
+                </div>
+                {tool.description && <small>{tool.description}</small>}
+              </div>
+            )
+          })}
         </details>
       ) : (
         <small>Инструментов: 0</small>

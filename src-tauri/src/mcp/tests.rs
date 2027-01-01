@@ -806,3 +806,65 @@ async fn cancelled_renewal_does_not_leave_a_half_open_session() {
     assert_eq!(out.output, "restored");
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn disabling_tools_is_persistent_and_invalidates_live_catalogs_without_restarting() {
+    let count = Arc::new(Counts::default());
+    let url = listen(
+        Router::new()
+            .route("/", post(modern))
+            .with_state(count.clone()),
+    )
+    .await;
+    let m = manager();
+    let id = m.change(|_| Ok(http(&url))).unwrap().input.id;
+    assert!(m.set_tool_enabled(&id, "echo", false).is_err());
+    until(|| m.catalog().schemas.len() == 1).await;
+    let old = m.catalog();
+    let conn = connection(&m, &id);
+    assert!(m.set_tool_enabled(&id, "unknown", false).is_err());
+    m.set_tool_enabled(&id, "echo", false).unwrap();
+    let view = m.set_tool_enabled(&id, "echo", false).unwrap();
+    assert_eq!(view.tools_count, 0);
+    assert_eq!(view.tools.len(), 1);
+    assert_eq!(view.status, "ready");
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["disabledTools"],
+        json!(["echo"])
+    );
+    assert!(m.catalog().schemas.is_empty());
+    let out = m
+        .call(
+            &old,
+            "mcp__http__echo",
+            &json!({}),
+            &CancellationToken::new(),
+            false,
+        )
+        .await;
+    assert!(out.error && out.output.contains("недоступен"));
+    assert_eq!(
+        m.0.db.mcp_load().unwrap()[0].input.config.disabled_tools,
+        ["echo"]
+    );
+    assert_eq!(
+        m.set_tool_enabled(&id, "echo", true).unwrap().tools_count,
+        1
+    );
+    assert_eq!(m.catalog().schemas.len(), 1);
+    assert!(Arc::ptr_eq(&conn, &connection(&m, &id)));
+    assert_eq!(count.init.load(Ordering::SeqCst), 1);
+    let mut updated = m.set_tool_enabled(&id, "echo", false).unwrap().input;
+    updated.name = "renamed".into();
+    m.change(|_| Ok(updated)).unwrap();
+    until(|| m.list().unwrap()[0].status == "ready").await;
+    assert_eq!(m.list().unwrap()[0].tools_count, 0);
+    assert!(m.catalog().schemas.is_empty());
+    assert_eq!(
+        m.0.db.mcp_load().unwrap()[0].input.config.disabled_tools,
+        ["echo"]
+    );
+    let old: Transport =
+        serde_json::from_value(json!({"transport":"stdio","command":"node"})).unwrap();
+    assert!(old.disabled_tools.is_empty());
+}

@@ -96,8 +96,8 @@ pub struct Entry {
 }
 
 // Resolve collisions across the complete, sorted catalog before applying the model limit.
-pub fn catalog<'a>(
-    servers: impl Iterator<Item = (&'a str, &'a str, &'a [Tool])>,
+pub fn catalog<'a, T: IntoIterator<Item = &'a Tool>>(
+    servers: impl Iterator<Item = (&'a str, &'a str, T)>,
 ) -> (Vec<Entry>, HashMap<String, String>) {
     let mut rows = Vec::new();
     let mut counts = HashMap::new();

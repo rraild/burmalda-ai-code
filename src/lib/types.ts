@@ -152,6 +152,7 @@ export interface McpInput {
   env: McpKeyValue[]
   url: string
   headers: McpKeyValue[]
+  disabledTools: string[]
 }
 export interface McpServer extends McpInput {
   id: string
