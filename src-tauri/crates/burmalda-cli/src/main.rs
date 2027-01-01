@@ -1,4 +1,14 @@
 mod accounts;
+mod app;
+mod editor;
+#[cfg(test)]
+mod integration;
+mod jobs;
+mod menu;
+mod render;
+mod services;
+mod state;
+mod terminal;
 
 use anyhow::{Context, Result, ensure};
 use burmalda_core::{Engine, EngineConfig, LinkOpener};
@@ -125,15 +135,11 @@ async fn run(args: Args) -> Result<()> {
             );
             let (engine, events) = engine(true)?;
             engine.start_background_tasks().await;
-            let result = tui(engine.clone(), events).await;
+            let result = terminal::run(engine.clone(), events).await;
             engine.shutdown().await;
             result
         }
     }
-}
-
-async fn tui(_engine: Arc<Engine>, _events: Events) -> Result<()> {
-    anyhow::bail!("Интерактивный режим пока недоступен")
 }
 
 #[tokio::main]
