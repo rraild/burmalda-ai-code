@@ -97,7 +97,21 @@ impl Engine {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        let db = db::Db::new(rusqlite::Connection::open(dir.join("burmalda.sqlite3"))?)?;
+        let path = dir.join("burmalda.sqlite3");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(libc::O_NOFOLLOW)
+                .mode(0o600)
+                .open(&path)?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        let db = db::Db::new(rusqlite::Connection::open(path)?)?;
+
         // Every chat lives in a real folder. The default folder is created
         // on first launch and legacy folderless chats are attached to it.
         db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
