@@ -40,9 +40,6 @@
   --good: #2d6155;
   --bad: #8d3958;
 }
-:root[data-theme='light'] img[src='/brand.svg'] {
-  filter: brightness(0.7);
-}
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--stroke) transparent;
