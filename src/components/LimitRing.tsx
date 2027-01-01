@@ -5,11 +5,8 @@ import { useAccounts } from '../stores/accountStore'
 import type { Account, AccountLimits, LimitWindow } from '../lib/types'
 import { GlassButton } from './liquid-glass/glass-button'
 import { GlassCard } from './liquid-glass/glass-card'
+import { TOP_ARC, BOTTOM_ARC } from '../lib/limitArcs'
 
-// Two half-arcs of one ring, r=15 around (20,20), with a small gap at 3 and 9
-// o'clock. The top half is the five-hour session, the bottom half the week.
-export const TOP_ARC = 'M 5.02 19.21 A 15 15 0 0 1 34.98 19.21'
-export const BOTTOM_ARC = 'M 34.98 20.79 A 15 15 0 0 1 5.02 20.79'
 export const LOW_REMAINING = 20
 
 export function remainingPercent(window: LimitWindow) {
