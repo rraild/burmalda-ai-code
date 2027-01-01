@@ -6,4 +6,5 @@ pub mod question;
 pub mod runner;
 pub mod slash;
 pub mod task;
+pub mod title;
 pub mod todos;

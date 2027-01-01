@@ -302,6 +302,52 @@ aside footer .row {
 .tool summary:focus-visible {
   outline-offset: -2px;
 }
+.session-search {
+  margin-top: 8px;
+  min-height: 40px;
+  user-select: text;
+}
+.session-search [data-glass-host] {
+  background-color: color-mix(in srgb, var(--raised) 72%, transparent);
+  color: var(--text);
+  box-shadow:
+    var(--specular),
+    inset 0 0 0 1px var(--line);
+  backdrop-filter: blur(12px) saturate(120%);
+}
+.session-search [data-glass-host] > span {
+  opacity: 1;
+}
+.session-search input {
+  color: var(--text);
+  font-size: 13px;
+}
+.session-search input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.session-search kbd {
+  margin-left: 0;
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 4px;
+  color: var(--soft);
+}
+.session-snippet {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.session.mode-menu {
+  padding: 2px 4px;
+}
+.session.mode-menu .icon:hover:not(:disabled) {
+  color: var(--text);
+}
+.history[aria-busy='true'] .no-history .lucide-loader-circle {
+  color: var(--accent);
+}
 .scrim {
   display: none;
 }

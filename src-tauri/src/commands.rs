@@ -324,6 +324,10 @@ pub fn sessions_list(state: State<Backend>) -> Result<Vec<Value>> {
     state.db.sessions()
 }
 #[tauri::command]
+pub fn sessions_search(state: State<Backend>, query: String) -> Result<Vec<Value>> {
+    state.db.search(&query)
+}
+#[tauri::command]
 pub fn sessions_create(state: State<Backend>, workspace_id: Option<String>) -> Result<String> {
     state.db.create(workspace_id.as_deref())
 }
@@ -377,10 +381,24 @@ pub fn sessions_rename(state: State<Backend>, session_id: String, title: String)
         return Err(err("Введите название чата"));
     }
     state.db.conn()?.execute(
-        "UPDATE sessions SET title=? WHERE id=?",
+        "UPDATE sessions SET title=?,title_locked=1,title_ready=1 WHERE id=?",
         [title.trim(), &session_id],
     )?;
     Ok(())
+}
+#[tauri::command]
+pub async fn sessions_fork(
+    state: State<'_, Backend>,
+    session_id: String,
+    message_id: Option<String>,
+) -> Result<String> {
+    let runs = state.runs.lock().await;
+    if runs.values().any(|(id, _)| id == &session_id) {
+        return Err(err("Дождитесь окончания ответа или остановите генерацию"));
+    }
+    state
+        .db
+        .fork(&session_id, message_id.as_deref(), &state.attachments)
 }
 #[tauri::command]
 pub async fn sessions_delete(state: State<'_, Backend>, session_id: String) -> Result<()> {
@@ -634,6 +652,9 @@ fn launch(started: Started) {
                 &model,
             );
         }
+        let title_job = result
+            .is_ok()
+            .then(|| (e.app.clone(), e.session.clone(), options.model.clone()));
         // Remove the finished run and, after a successful turn, promote the
         // oldest queued message while still holding the runs lock. A stop or an
         // error leaves the queue untouched for manual send, edit or delete.
@@ -649,6 +670,12 @@ fn launch(started: Started) {
         };
         drop(runs);
         e.emit("run_finished", payload);
+        if let Some((app, session, model)) = title_job {
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<Backend>();
+                crate::agent::title::generate(&state, &app, &session, &model).await;
+            });
+        }
         if let Some(started) = next {
             launch(started)
         }

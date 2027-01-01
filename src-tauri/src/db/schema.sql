@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS workspaces(
 );
 CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
-  title TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  title TEXT NOT NULL, model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  title_locked INTEGER NOT NULL DEFAULT 0, title_ready INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS by_workspace ON sessions(workspace_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS messages(
