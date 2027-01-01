@@ -95,6 +95,8 @@ pub async fn run(
     action: &str,
 ) -> Result<Output> {
     let mut command = Command::new("git");
+    #[cfg(target_os = "macos")]
+    crate::macos::tool_path(&mut command);
     command
         .current_dir(root)
         .kill_on_drop(true)

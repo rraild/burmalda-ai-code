@@ -197,15 +197,13 @@ fn find_browser_executable() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        candidates.push(PathBuf::from(
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ));
+        let system = PathBuf::from("/Applications");
+        let user = dirs::home_dir().map(|dir| dir.join("Applications"));
+        for dir in std::iter::once(system).chain(user) {
+            for name in ["Google Chrome", "Microsoft Edge", "Chromium"] {
+                candidates.push(dir.join(format!("{name}.app/Contents/MacOS/{name}")));
+            }
+        }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

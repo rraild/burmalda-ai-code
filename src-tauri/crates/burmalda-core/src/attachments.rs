@@ -483,7 +483,13 @@ mod tests {
         assert_eq!(a.media_type, "image/png");
         assert_eq!(a.size as usize, {
             let p = store.path(&a.id, "png").unwrap();
-            fs::metadata(p).unwrap().len() as usize
+            let file = fs::metadata(p).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(file.permissions().mode() & 0o777, 0o600);
+            }
+            file.len() as usize
         });
         assert!(store.exists(&a.id, "image/png"));
         assert!(!store.exists(&a.id, "image/jpeg"));

@@ -94,6 +94,8 @@ async fn stderr(c: &Client, mut reader: impl AsyncBufRead + Unpin) {
 pub async fn serve(c: &Client, mut rx: mpsc::Receiver<Value>) -> String {
     let cfg = &c.config;
     let mut cmd = Command::new(executable(&cfg.command));
+    #[cfg(target_os = "macos")]
+    crate::macos::tool_path(&mut cmd);
     cmd.args(&cfg.args)
         .envs(cfg.env.iter().map(|p| (&p.key, &p.value)))
         .stdin(Stdio::piped())

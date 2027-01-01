@@ -8,6 +8,8 @@ mod error;
 mod events;
 mod git;
 mod llm;
+#[cfg(target_os = "macos")]
+mod macos;
 mod mcp;
 mod pool;
 #[cfg(test)]
@@ -114,7 +116,10 @@ impl Engine {
 
         // Every chat lives in a real folder. The default folder is created
         // on first launch and legacy folderless chats are attached to it.
-        db.ensure_default_workspace(&documents.join("Burmalda AI Code"))?;
+        let workspace = db.ensure_default_workspace(&documents.join("Burmalda AI Code"));
+        #[cfg(target_os = "macos")]
+        let workspace = workspace.or_else(|e| macos::fallback_workspace(&db, &documents, e));
+        workspace?;
         let attachments = attachments::Store::new(dir.join("attachments"));
         let browser_dir = if secondary {
             Some(

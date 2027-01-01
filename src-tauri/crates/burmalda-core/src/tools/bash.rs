@@ -123,6 +123,8 @@ pub async fn run(
 ) -> Result<Output> {
     ensure!(!stop.is_cancelled(), "Операция отменена");
     let mut command = shell(line);
+    #[cfg(target_os = "macos")]
+    crate::macos::tool_path(&mut command);
     command
         .current_dir(cwd)
         .envs(env.iter().map(|(k, v)| (k, v)));
