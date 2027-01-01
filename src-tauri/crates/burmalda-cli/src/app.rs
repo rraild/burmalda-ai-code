@@ -323,13 +323,18 @@ impl App {
         match name.as_str() {
             "agent-event" => {
                 let reload = matches!(s(&v, "type"), "session_title" | "run_finished");
-                let promoted =
-                    v["type"] == "run_started" && v["sessionId"] == self.ui.chats.current;
+                let queued = self
+                    .ui
+                    .menu
+                    .as_ref()
+                    .filter(|m| m.title == "Очередь")
+                    .map(|_| self.ui.chat().queued.len());
                 self.ui.chats.reduce(v);
                 if reload {
                     self.list()
                 }
-                if promoted && self.ui.menu.as_ref().is_some_and(|m| m.title == "Очередь") {
+                if queued.is_some_and(|n| n != self.ui.chat().queued.len()) {
+                    self.ui.mouse_rows.clear();
                     self.ui.menu = Some(menu::queue(self.ui.chat()))
                 }
             }

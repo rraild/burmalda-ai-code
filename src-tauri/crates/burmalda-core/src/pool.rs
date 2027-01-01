@@ -274,6 +274,18 @@ impl Engine {
         turn: &mut codex::TurnState,
         policy: AccountPolicy,
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(requests) = &self.model_requests {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            requests
+                .send((body.clone(), tx))
+                .map_err(|_| crate::Error::Cancelled)?;
+            *step = rx.await.map_err(|_| crate::Error::Cancelled)?;
+            if !step.text.is_empty() {
+                events.delta("text_delta", &step.text);
+            }
+            return Ok(());
+        }
         if matches!(policy, AccountPolicy::ReadOnly) {
             // A standalone Git draft must not rotate credentials, persist quota
             // snapshots or emit model deltas into the chat.

@@ -44,6 +44,8 @@ pub struct EngineConfig {
 }
 
 pub struct Engine {
+    #[cfg(test)]
+    model_requests: Option<tokio::sync::mpsc::UnboundedSender<tests::ModelRequest>>,
     events: Arc<dyn EventSink>,
     opener: Arc<dyn LinkOpener>,
     voice: voice::Voice,
@@ -55,7 +57,7 @@ pub struct Engine {
     // Pending questions wait for a frontend response or run cancellation.
     questions: Mutex<HashMap<String, agent::question::Pending>>,
     grants: Mutex<HashMap<String, std::collections::HashSet<[u8; 32]>>>,
-    runs: Mutex<HashMap<String, (String, CancellationToken)>>,
+    runs: Mutex<commands::Runs>,
     db: db::Db,
     // Attachment files live in app data / attachments. Pending uploads are not in
     // the database until a message that references them is stored.
@@ -117,6 +119,8 @@ impl Engine {
         );
         let mcp = mcp::Manager::new(db.clone())?;
         Ok(Self {
+            #[cfg(test)]
+            model_requests: None,
             events,
             opener,
             voice: voice::Voice::new(dir.join("models"))?,
@@ -160,8 +164,8 @@ impl Engine {
         self.stop.cancel();
         self.voice.shutdown().await;
         let _ = self.cancel_oauth().await;
-        for (_, token) in self.runs.lock().await.values() {
-            token.cancel();
+        for run in self.runs.lock().await.values() {
+            run.token.cancel();
         }
         for job in jobs.take().unwrap_or_default() {
             let _ = job.await;

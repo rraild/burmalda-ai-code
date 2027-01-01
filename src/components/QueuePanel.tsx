@@ -9,7 +9,7 @@ const textOf = (m: Message) => m.parts.map((p) => (p.type === 'text' ? p.text : 
 const imagesOf = (m: Message) => m.parts.filter((p): p is ImagePart => p.type === 'image')
 
 export function QueuePanel({ id, disabled }: { id: string; disabled: boolean }) {
-  const queue = useChat((s) => (s.chats[id] ?? blank).queue ?? [])
+  const queue = useChat((s) => (s.chats[id] ?? blank).queue).filter((m) => !m.delivering)
   const run = useChat((s) => (s.chats[id] ?? blank).run)
   const [editing, setEditing] = useState<string | null>(null)
   const [value, setValue] = useState('')

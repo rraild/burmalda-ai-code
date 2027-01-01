@@ -287,6 +287,9 @@ impl Chats {
                     .retain(|r| r.body["sessionId"] != id || r.body["runId"] != old)
             }
             c.account.clear();
+        }
+        if kind == "run_started" || (kind == "message_injected" && c.active.as_deref() == Some(run))
+        {
             if let Some(pos) = c.queued.iter().position(|m| m.id == v["messageId"]) {
                 let item = c.queued.remove(pos);
                 c.push(Kind::User, item.label(), run, "");
@@ -406,6 +409,49 @@ mod tests {
             r.advance().unwrap(),
             json!([{"answers":["А","Б"]},{"answers":["своё"]}])
         );
+    }
+    #[test]
+    fn injection_preserves_run_and_routes_late_output_to_the_original_call() {
+        let mut c = Chats::default();
+        let mut chat = Chat::default();
+        chat.history(&[
+            json!({"role":"user","status":"queued","id":"later","parts":[]}),
+            json!({"role":"user","status":"queued","id":"now","parts":[
+                {"type":"text","text":"уточнение"}, {"type":"image","name":"a.png"}
+            ]}),
+        ]);
+        c.map.insert("a".into(), chat);
+        c.reduce(event("a", "r", "run_started", ""));
+        c.reduce(event("a", "r", "tool_start", ""));
+        c.reduce(event("a", "r", "approval", ""));
+        let inject = |run: &str| json!({"type":"message_injected","sessionId":"a","runId":run,"messageId":"now"});
+        c.reduce(inject("old"));
+        assert_eq!(c.map["a"].queued.len(), 2);
+        c.reduce(inject("r"));
+        c.reduce(inject("r"));
+        c.reduce(event("a", "r", "text_delta", ""));
+        let mut output = event("a", "r", "tool_output", "");
+        output["chunk"] = json!("partial");
+        c.reduce(output);
+        let chat = &c.map["a"];
+        assert_eq!(chat.active.as_deref(), Some("r"));
+        assert_eq!(c.requests.items.len(), 1);
+        assert_eq!(chat.queued.len(), 1);
+        assert_eq!(chat.queued[0].id, "later");
+        assert_eq!(chat.entries.len(), 3);
+        assert_eq!(chat.entries[0].text, "partial");
+        assert_eq!(chat.entries[1].kind, Kind::User);
+        assert_eq!(chat.entries[1].text, "уточнение [a.png]");
+        assert_eq!(chat.entries[1].run, "r");
+        assert_eq!(chat.entries[2].kind, Kind::Text);
+
+        let mut end = event("a", "r", "tool_end", "");
+        end["output"] = json!("done");
+        c.reduce(end);
+        let entries = &c.map["a"].entries;
+        assert_eq!(entries[0].text, "done");
+        assert!(entries[0].tool.as_ref().unwrap().finished);
+        assert_eq!(entries[2].text, "a");
     }
     #[test]
     fn queued_history_promotes_once_and_scroll_is_anchored() {

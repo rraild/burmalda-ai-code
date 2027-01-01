@@ -1,5 +1,4 @@
 import { Square, ShieldQuestion, MessageCircleQuestion, ArrowRight } from 'lucide-react'
-import { EmptyState } from './EmptyState'
 import { AccountPill } from './AccountsTab'
 import { useAccounts } from '../stores/accountStore'
 import { useSessions } from '../stores/sessionStore'
@@ -72,9 +71,8 @@ export function ChatView() {
     <main>
       <PendingApproval />
       <MessageList id={id}>
-        <EmptyState />
+        <Composer {...{ id, model, models, select }} disabled={loading || !id || !account} />
       </MessageList>
-      <Composer {...{ id, model, models, select }} disabled={loading || !id || !account} />
     </main>
   )
 }
