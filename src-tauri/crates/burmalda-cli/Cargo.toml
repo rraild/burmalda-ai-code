@@ -1,0 +1,22 @@
+[package]
+name = "burmalda-cli"
+version.workspace = true
+edition = "2024"
+
+[[bin]]
+name = "burmalda"
+path = "src/main.rs"
+
+[dependencies]
+burmalda-core = { path = "../burmalda-core" }
+anyhow = "1"
+chrono = "0.4"
+dirs = "7"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+unicode-segmentation = "1"
