@@ -1,3 +1,5 @@
+import { useGit } from './stores/gitStore'
+import { GitPanel } from './components/GitPanel'
 import { useMcp } from './stores/mcpStore'
 import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
@@ -20,6 +22,7 @@ export default function App() {
   const [open, toggle] = useState(() => innerWidth >= 820)
   const notice = useChat((s) => s.notice),
     theme = useSettings((s) => s.value.theme)
+  const gitOpen = useGit((s) => s.open)
   const tab = useSettings((s) => s.tab)
   const sessionId = useSessions((s) => s.id)
   const question = useChat((s) => s.chats[sessionId]?.question)
@@ -50,6 +53,7 @@ export default function App() {
     const off = subscribe(
       (e) => {
         useChat.getState().event(e)
+        if (e.type === 'tool_end' || e.type === 'run_finished') useGit.getState().schedule(e.sessionId)
         if (e.type === 'run_started' || e.type === 'run_finished')
           void sessions.refresh().catch(notify)
         if (e.type === 'session_title' && e.title) {
@@ -156,6 +160,7 @@ export default function App() {
         )}
         <ChatView />
       </div>
+      {gitOpen && <GitPanel />}
       <OAuthDialog />
       <UpdateDialog />
       <Lightbox />

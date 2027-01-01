@@ -7,6 +7,7 @@ import { useSettings } from '../stores/settingsStore'
 import { cancel, useChat } from '../stores/chatStore'
 import { Composer } from './Composer'
 import { MessageList } from './MessageList'
+import { GitButton } from './GitPanel'
 import { WorkspacePicker } from './WorkspacePicker'
 
 function PendingApproval() {
@@ -53,6 +54,7 @@ export function Header({ open, toggle }: { open: boolean; toggle: () => void }) 
       </div>
       <div className="location">
         <WorkspacePicker />
+        <GitButton />
         <span className="chat-title truncate" title={title}>
           {title}
         </span>
