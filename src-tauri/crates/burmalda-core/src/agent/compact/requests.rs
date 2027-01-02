@@ -66,13 +66,17 @@ fn excerpt(text: &str, budget: usize) -> String {
     out
 }
 
-pub fn block(requests: &[String], available: usize) -> String {
+pub fn block(requests: &[String], available: usize, protect_latest: bool) -> String {
     let Some((latest, older)) = requests.split_last() else {
         return String::new();
     };
-    let mut left = available
-        .min(QUOTE_CHARS)
-        .saturating_sub(latest.chars().count());
+    let budget = available.min(QUOTE_CHARS);
+    let size = latest.chars().count();
+    let (mut left, older) = if !protect_latest && size > budget {
+        (budget, requests)
+    } else {
+        (budget.saturating_sub(size), older)
+    };
     let mut first_full = older.len();
     let sep = BETWEEN.chars().count();
     // If everything fits, preserve every byte. Otherwise reserve a share for
@@ -95,8 +99,8 @@ pub fn block(requests: &[String], available: usize) -> String {
         out.push_str(OMITTED);
         let room = left.saturating_sub(OMITTED.chars().count());
         let count = first_full.min(room / (96 + sep));
-        if count > 0 {
-            let per = room / count - sep;
+        if let Some(share) = room.checked_div(count) {
+            let per = share - sep;
             for text in &older[first_full - count..first_full] {
                 out.push_str(&excerpt(text, per));
                 out.push_str(BETWEEN);
@@ -119,7 +123,7 @@ mod tests {
             "y".repeat(30_000)
         );
         let recent = "\n  оставить пробелы\r\nи переносы\n";
-        let quotes = block(&[spec, recent.into(), "дальше".into()], QUOTE_CHARS);
+        let quotes = block(&[spec, recent.into(), "дальше".into()], QUOTE_CHARS, true);
         for s in [
             "## Запросы пользователя (дословно)",
             "усечены",
@@ -132,14 +136,14 @@ mod tests {
         }
         assert!(quotes.chars().count() <= QUOTE_CHARS + HEADER.chars().count());
         let huge = "я".repeat(QUOTE_CHARS + 500);
-        assert!(block(std::slice::from_ref(&huge), QUOTE_CHARS).ends_with(&huge));
+        assert!(block(std::slice::from_ref(&huge), QUOTE_CHARS, true).ends_with(&huge));
     }
 
     #[test]
     fn child_carries_the_original_prompt_across_steps_without_duplication() {
         let text = format!("Проверить{HEADER}буквально");
         let quotes = child_requests(&[types::message("user", &text)], "");
-        let body = format!("план{}", block(&quotes, 1_000));
+        let body = format!("план{}", block(&quotes, 1_000, true));
         let input = [Value::Null, types::summary_message(&body)];
         let (plan, prior) = previous(&input, 2);
         assert_eq!(plan, "план");

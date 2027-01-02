@@ -1,7 +1,7 @@
-use crate::{
-    error::{Result, err},
-    llm::types,
-};
+use crate::llm::types;
+
+mod reduce;
+pub(super) use reduce::Handoff;
 use serde_json::Value;
 
 pub(super) mod requests;
@@ -174,8 +174,8 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-pub fn clip_summary(text: &str) -> String {
-    clip(text.trim(), MAX_SUMMARY_CHARS)
+fn clip_summary(text: &str, budget: usize) -> String {
+    clip(text.trim(), budget.min(MAX_SUMMARY_CHARS))
 }
 
 fn content_text(content: &Value) -> String {
@@ -251,66 +251,36 @@ pub fn transcript(input: &[Value], bounds: &[Boundary]) -> Vec<String> {
         .collect()
 }
 
-pub fn chunk_entries(entries: &[String]) -> Vec<String> {
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut current_chars = 0usize;
-    for entry in entries {
+fn batches(entries: &[String], capacity: usize) -> Vec<&[String]> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    let mut size = 0;
+    for (i, entry) in entries.iter().enumerate() {
         let chars = entry.chars().count();
-        if !current.is_empty() && current_chars + chars + 2 > CHUNK_CHARS {
-            chunks.push(std::mem::take(&mut current));
-            current_chars = 0;
+        if i > start && size + chars > capacity {
+            groups.push(&entries[start..i]);
+            start = i;
+            size = 0;
         }
-        if !current.is_empty() {
-            current.push_str("\n\n");
-            current_chars += 2;
-        }
-        current.push_str(entry);
-        current_chars += chars;
-        if current_chars >= CHUNK_CHARS {
-            chunks.push(std::mem::take(&mut current));
-            current_chars = 0;
-        }
+        size += chars + 2; // separator
     }
-    if !current.is_empty() {
-        chunks.push(current);
+    if start < entries.len() {
+        groups.push(&entries[start..]);
     }
-    chunks
+    groups
 }
 
-// Rolled summary: every chunk is merged with the summary of all previous
-// chunks, so even a long history is covered by bounded model requests.
-pub async fn summarize<F, Fut>(chunks: Vec<String>, previous: &str, mut call: F) -> Result<String>
-where
-    F: FnMut(String) -> Fut,
-    Fut: Future<Output = Result<String>>,
-{
-    if chunks.is_empty() {
-        return Err(err("Нет данных для сжатия контекста"));
-    }
-    let mut summary = previous.to_owned();
-    for chunk in chunks {
-        let prompt = if summary.is_empty() {
-            format!("Фрагмент истории:\n\n{chunk}")
-        } else {
-            format!("Предыдущая сводка:\n\n{summary}\n\nНовый фрагмент истории:\n\n{chunk}")
-        };
-        let next = call(prompt).await?;
-        let next = next.trim();
-        if next.is_empty() {
-            return Err(err("Модель вернула пустую сводку"));
-        }
-        summary = clip_summary(next);
-    }
-    Ok(summary)
+fn chunk_entries(entries: &[String], capacity: usize) -> Vec<String> {
+    batches(entries, capacity)
+        .into_iter()
+        .map(|batch| batch.join("\n\n"))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
     use serde_json::json;
-    use std::cell::RefCell;
 
     fn user(text: &str) -> Value {
         types::message("user", text)
@@ -519,55 +489,27 @@ mod tests {
         });
         let mut entries = vec!["X".repeat(CHUNK_CHARS - 100)];
         entries.extend(transcript(&items, &bounds));
-        let chunks = chunk_entries(&entries);
+        let chunks = chunk_entries(&entries, CHUNK_CHARS);
         assert_eq!(chunks.len(), 2);
         assert!(!chunks[0].contains("cargo"));
         assert!(chunks[1].contains("cargo test") && chunks[1].contains("яяя"));
     }
 
-    #[tokio::test]
-    async fn chunks_split_by_entries_and_summary_rolls_forward() {
+    #[test]
+    fn chunks_split_by_entries() {
         let entries = vec!["a".repeat(CHUNK_CHARS - 10), "b".repeat(20), "c".repeat(20)];
-        let chunks = chunk_entries(&entries);
+        let chunks = chunk_entries(&entries, CHUNK_CHARS);
         assert_eq!(chunks.len(), 2);
         assert!(chunks[0].starts_with('a') && !chunks[0].contains('b'));
         assert!(chunks[1].contains('b') && chunks[1].contains('c'));
-        assert!(chunk_entries(&[]).is_empty());
-
-        let seen = RefCell::new(Vec::new());
-        let summary = summarize(chunks, "", |prompt| {
-            seen.borrow_mut().push(prompt);
-            let answer = if seen.borrow().len() == 1 {
-                "первая сводка".to_owned()
-            } else {
-                "итоговая сводка".to_owned()
-            };
-            async move { Ok(answer) }
-        })
-        .await
-        .unwrap();
-        assert_eq!(summary, "итоговая сводка");
-        let calls = seen.into_inner();
-        assert_eq!(calls.len(), 2);
-        assert!(calls[0].starts_with("Фрагмент истории:"));
-        assert!(calls[1].contains("Предыдущая сводка:\n\nпервая сводка"));
-        assert!(calls[1].contains("Новый фрагмент истории:"));
-
-        let empty = summarize(vec!["x".into()], "", |_| async { Ok("   ".to_owned()) }).await;
-        assert!(empty.unwrap_err().to_string().contains("пустую сводку"));
-        assert!(
-            summarize(Vec::new(), "", |_| async { Ok(String::new()) })
-                .await
-                .is_err()
-        );
+        assert!(chunk_entries(&[], CHUNK_CHARS).is_empty());
     }
 
     #[test]
     fn clips_long_summaries() {
-        let long = clip_summary(&"я".repeat(MAX_SUMMARY_CHARS + 10));
+        let long = clip_summary(&"я".repeat(MAX_SUMMARY_CHARS + 10), usize::MAX);
         assert!(long.contains("\n… сокращено …\n"));
         assert_eq!(long.chars().count(), MAX_SUMMARY_CHARS);
-        assert_eq!(clip_summary("  коротко  "), "коротко");
-        assert!(matches!(Error::Cancelled, Error::Cancelled));
+        assert_eq!(clip_summary("  коротко  ", 50), "коротко");
     }
 }
