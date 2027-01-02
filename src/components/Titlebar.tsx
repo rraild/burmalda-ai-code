@@ -6,6 +6,7 @@ import {
   MenuShortcut, MenuTrigger,
 } from '@ui-sdk/react/menu'
 import { call, desktop } from '../lib/ipc'
+import { macOS, modifier } from '../lib/platform'
 import { useSessions } from '../stores/sessionStore'
 import { useSettings } from '../stores/settingsStore'
 import { useUpdates } from '../stores/updateStore'
@@ -52,9 +53,9 @@ function AppMenu({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const edits = [
-  ['undo', 'Отменить', 'Ctrl Z'], ['redo', 'Повторить', 'Ctrl Y'],
-  ['cut', 'Вырезать', 'Ctrl X'], ['copy', 'Копировать', 'Ctrl C'],
-  ['paste', 'Вставить', 'Ctrl V'], ['selectAll', 'Выделить всё', 'Ctrl A'],
+  ['undo', 'Отменить', `${modifier} Z`], ['redo', 'Повторить', macOS ? '⇧⌘ Z' : 'Ctrl Y'],
+  ['cut', 'Вырезать', `${modifier} X`], ['copy', 'Копировать', `${modifier} C`],
+  ['paste', 'Вставить', `${modifier} V`], ['selectAll', 'Выделить всё', `${modifier} A`],
 ] as const
 
 function EditMenu() {
@@ -104,14 +105,14 @@ export function Titlebar({ open, toggle }: { open: boolean; toggle: () => void }
   const sidebar = open ? 'Свернуть панель' : 'Показать панель'
   const common = (
     <>
-      <MenuItem onSelect={() => void create()}>Новый чат<MenuShortcut>Ctrl N</MenuShortcut></MenuItem>
+      <MenuItem onSelect={() => void create()}>Новый чат<MenuShortcut>{modifier} N</MenuShortcut></MenuItem>
       <MenuItem onSelect={() => useSettings.getState().open('general')}>
-        Настройки<MenuShortcut>Ctrl ,</MenuShortcut>
+        Настройки<MenuShortcut>{modifier} ,</MenuShortcut>
       </MenuItem>
     </>
   )
   return (
-    <div className="titlebar">
+    <div className={macOS ? 'titlebar macos' : 'titlebar'}>
       <button title={sidebar} aria-label={sidebar} aria-expanded={open} onClick={toggle}><PanelLeft /></button>
       <button title="Назад" aria-label="Назад" disabled={history.index <= 0}
         onClick={() => navigate(-1)}><ArrowLeft /></button>
@@ -119,12 +120,12 @@ export function Titlebar({ open, toggle }: { open: boolean; toggle: () => void }
         onClick={() => navigate(1)}><ArrowRight /></button>
       <AppMenu label="Действия">
         {common}
-        <MenuItem disabled={phase !== 'idle'} onSelect={() => void checkNow()}>Проверить обновления</MenuItem>
+        {!macOS && <MenuItem disabled={phase !== 'idle'} onSelect={() => void checkNow()}>Проверить обновления</MenuItem>}
       </AppMenu>
       <AppMenu label="Файл">
         {common}
         <MenuSeparator />
-        <MenuItem onSelect={close}>Закрыть окно<MenuShortcut>Alt F4</MenuShortcut></MenuItem>
+        <MenuItem onSelect={close}>Закрыть окно<MenuShortcut>{macOS ? '⌘ W' : 'Alt F4'}</MenuShortcut></MenuItem>
       </AppMenu>
       <EditMenu />
       <AppMenu label="Просмотр">
@@ -147,7 +148,7 @@ export function Titlebar({ open, toggle }: { open: boolean; toggle: () => void }
         if (event.detail === 2) maximize()
         else void appWindow?.startDragging().catch(notify)
       }} />
-      <WindowControls />
+      {!macOS && <WindowControls />}
       <dialog ref={about} aria-label="О программе" className="window-about">
         <Info aria-hidden />
         <h2>Burmalda AI Code</h2>

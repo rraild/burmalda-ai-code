@@ -245,6 +245,21 @@ pub fn looks_like_image(path: &Path) -> bool {
     format_of(&header[..read]).is_ok()
 }
 
+fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    fs::write(path, bytes)
+}
+
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
@@ -268,7 +283,7 @@ impl Store {
         fs::create_dir_all(&self.dir).context("Не удалось создать папку вложений")?;
         let id = Uuid::new_v4().to_string();
         let path = self.path(&id, processed.ext)?;
-        fs::write(&path, &processed.bytes).context("Не удалось сохранить изображение")?;
+        write_image(&path, &processed.bytes).context("Не удалось сохранить изображение")?;
         Ok(Attachment {
             id,
             name: clean_name(name),
@@ -354,7 +369,7 @@ impl Store {
             fs::read(self.dir.join(source_file)).context("Не удалось прочитать вложение")?;
         fs::create_dir_all(&self.dir).context("Не удалось создать папку вложений")?;
         let target = self.path(new_id, ext)?;
-        fs::write(&target, bytes).context("Не удалось сохранить изображение")?;
+        write_image(&target, &bytes).context("Не удалось сохранить изображение")?;
         Ok(format!("{new_id}.{ext}"))
     }
 
@@ -468,7 +483,13 @@ mod tests {
         assert_eq!(a.media_type, "image/png");
         assert_eq!(a.size as usize, {
             let p = store.path(&a.id, "png").unwrap();
-            fs::metadata(p).unwrap().len() as usize
+            let file = fs::metadata(p).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(file.permissions().mode() & 0o777, 0o600);
+            }
+            file.len() as usize
         });
         assert!(store.exists(&a.id, "image/png"));
         assert!(!store.exists(&a.id, "image/jpeg"));

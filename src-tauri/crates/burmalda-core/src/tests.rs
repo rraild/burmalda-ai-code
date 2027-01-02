@@ -25,6 +25,25 @@ pub(crate) fn engine(root: &std::path::Path) -> (Engine, mpsc::UnboundedReceiver
     (engine, rx)
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_preserves_owner_only_permissions_on_reopen() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let db = data.join("burmalda.sqlite3");
+    for reopen in [false, true] {
+        if reopen {
+            std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let (state, _) = engine(root.path());
+        assert_eq!(data.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(db.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        state.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn lifecycle_is_explicit_and_shutdown_joins_workers() {
     let dir = tempfile::tempdir().unwrap();

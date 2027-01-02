@@ -3,6 +3,7 @@ import { GitPanel } from './components/GitPanel'
 import { useMcp } from './stores/mcpStore'
 import { useState, useEffect, useRef } from 'react'
 import { desktop, subscribe } from './lib/ipc'
+import { macOS } from './lib/platform'
 import { Titlebar } from './components/Titlebar'
 import { Sidebar } from './components/Sidebar'
 import { ChatView, Header } from './components/ChatView'
@@ -100,16 +101,19 @@ export default function App() {
       )
         return
       const sessions = useSessions.getState(),
-        run = useChat.getState().chats[sessions.id]?.run,
+        chat = useChat.getState().chats[sessions.id],
+        run = chat?.run,
         prefs = useSettings.getState()
       if (e.key === 'Escape') {
-        // The session search field clears its own query (or blurs) on Escape;
-        // that key press must not also stop the running reply.
-        if (e.target instanceof Element && e.target.closest('.session-search')) return
+        // Local editors handle Escape after this capture listener.
+        if (
+          e.target instanceof Element &&
+          e.target.closest('.session-search,.session[class*="mode-"],.queue-edit')
+        ) return
         if (prefs.tab || cancelVoice()) return
         else if (run) void cancel(run)
       }
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !prefs.tab) {
+      if ((macOS ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && !prefs.tab) {
         const code =
           e.code ||
           ({ n: 'KeyN', o: 'KeyO', k: 'KeyK', ',': 'Comma' } as Record<string, string>)[
@@ -121,7 +125,7 @@ export default function App() {
         }
         if (code === 'KeyO') {
           e.preventDefault()
-          if (!e.repeat) void sessions.pick()
+          if (!e.repeat && !run && !chat?.pending) void sessions.pick()
         }
         if (code === 'KeyK') {
           e.preventDefault()

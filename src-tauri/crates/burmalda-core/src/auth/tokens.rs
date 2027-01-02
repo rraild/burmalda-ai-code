@@ -116,7 +116,12 @@ fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
         Ok(result)
     }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod keychain;
+#[cfg(target_os = "macos")]
+use keychain::protect;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn protect(bytes: &[u8], _: bool) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }

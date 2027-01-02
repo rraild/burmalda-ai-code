@@ -197,15 +197,13 @@ fn find_browser_executable() -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        candidates.push(PathBuf::from(
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ));
-        candidates.push(PathBuf::from(
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ));
+        let system = PathBuf::from("/Applications");
+        let user = dirs::home_dir().map(|dir| dir.join("Applications"));
+        for dir in std::iter::once(system).chain(user) {
+            for name in ["Google Chrome", "Microsoft Edge", "Chromium"] {
+                candidates.push(dir.join(format!("{name}.app/Contents/MacOS/{name}")));
+            }
+        }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1637,6 +1635,34 @@ mod tests {
         assert!(rendered.contains("value=\"a@b.c\""));
         assert!(rendered.contains("-> https://example.com/docs"));
         assert_eq!(safe_key("../../bad"), "bad");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires a local Chrome-compatible browser; exercised in arm64 CI"]
+    async fn macos_cdp_lifecycle() {
+        let executable = find_browser_executable().expect("no browser found");
+        if let Some(path) = std::env::var_os("BURMALDA_BROWSER") {
+            assert_eq!(executable, PathBuf::from(path));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(dir.path().join("Тест CDP"));
+        let browser = manager
+            .open(
+                "smoke",
+                false,
+                Access::Auto,
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let version = browser.cdp.browser("Browser.getVersion", json!({})).await;
+        manager.close("smoke").await;
+        assert!(version.unwrap()["product"].is_string());
+        assert!(browser.is_closed() && browser.child.lock().await.is_none());
+        assert!(!browser.profile.exists());
+        assert!(manager.get("smoke").await.is_err());
     }
 
     #[tokio::test]

@@ -98,6 +98,14 @@ impl Job {
     fn record(&self, cache: &mut models::Cache, dir: &std::path::Path) -> anyhow::Result<String> {
         self.state("loading");
         let cancel = &self.control.cancel;
+        #[cfg(target_os = "macos")]
+        microphone_permission(&self.control, |request| {
+            unsafe extern "C" {
+                fn burmalda_microphone_access(request: i32) -> i32;
+            }
+            // SAFETY: microphone.m takes and returns C int, retaining no caller state.
+            unsafe { burmalda_microphone_access(i32::from(request)) }
+        })?;
         cache.load(
             dir,
             self.prefs.voice_auto,
@@ -146,6 +154,55 @@ impl Job {
             .filter(|s| !s.is_empty())
             .context("Не слышно речи. Проверьте микрофон и выбранный язык.")
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn microphone_permission(
+    control: &Control,
+    mut access: impl FnMut(bool) -> i32,
+) -> anyhow::Result<()> {
+    // Only the voice worker waits. Check cancellation while macOS owns the prompt.
+    let mut request = true;
+    loop {
+        ensure!(
+            !control.cancel.is_cancelled() && !control.stop.is_cancelled(),
+            "Запись отменена"
+        );
+        match access(request) {
+            1 => return Ok(()),
+            0 => {
+                request = false;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => anyhow::bail!(
+                "Нет доступа к микрофону. Откройте Системные настройки → Конфиденциальность и безопасность → Микрофон и разрешите доступ Burmalda AI Code."
+            ),
+        }
+    }
+}
+
+#[test]
+fn permission_handles_pending_denial_and_cancellation_without_audio() {
+    let control = Control::default();
+    let mut calls = vec![];
+    let mut replies = [0, 1].into_iter();
+    microphone_permission(&control, |request| {
+        calls.push(request);
+        replies.next().unwrap()
+    })
+    .unwrap();
+    assert_eq!(calls, [true, false]);
+    let error = microphone_permission(&control, |_| -1).unwrap_err();
+    assert!(error.to_string().contains("Системные настройки"));
+    let error = microphone_permission(&control, |_| {
+        control.cancel.cancel();
+        0
+    })
+    .unwrap_err();
+    assert!(error.to_string().contains("отменена"));
+    let stopped = Control::default();
+    stopped.stop.cancel();
+    assert!(microphone_permission(&stopped, |_| unreachable!()).is_err());
 }
 
 impl Engine {

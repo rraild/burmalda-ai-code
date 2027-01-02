@@ -7,6 +7,7 @@
   box-shadow: inset 0 -1px var(--line);
   user-select: none;
 }
+.titlebar.macos { padding-left: 78px; }
 .titlebar > button {
   height: 30px;
   min-width: 32px;
