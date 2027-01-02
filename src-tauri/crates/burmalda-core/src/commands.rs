@@ -492,6 +492,8 @@ async fn prepare(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let options = RunOptions {
+        assistant_lock: state.lock_assistant(session_id)?,
+        wake: None,
         effort: info.effort(&effort),
         access: Access::from_db(&access),
         model: info,
@@ -566,7 +568,7 @@ fn register(state: &Engine, runs: &mut Runs, turn: Launch) -> Started {
             waiting: None,
             token: token.clone(),
             model: model.clone(),
-            inbox: Some(tx),
+            inbox: options.wake.is_none().then_some(tx),
         },
     );
     Started {
@@ -606,7 +608,7 @@ fn launch(state: Arc<Engine>, started: Started) {
     state.task_status(&e.session, "running");
     e.emit(
         "run_started",
-        json!({"runId": run_id, "messageId": message_id, "model": model}),
+        json!({"runId": run_id, "messageId": options.wake.is_none().then_some(message_id), "model": model}),
     );
     tokio::spawn(async move {
         let result = crate::agent::runner::run(
@@ -632,7 +634,9 @@ fn launch(state: Arc<Engine>, started: Started) {
             }
             Err(err) => json!({"runId": run_id, "status": "error", "error": err.to_string()}),
         };
-        if let Err(reason) = result.as_ref() {
+        if let Err(reason) = result.as_ref()
+            && options.wake.is_none()
+        {
             let _ = state.db.append(
                 &e.session,
                 "assistant",
@@ -648,7 +652,15 @@ fn launch(state: Arc<Engine>, started: Started) {
         // error leaves the queue untouched for manual send, edit or delete.
         let mut runs = state.runs.lock().await;
         runs.remove(&run_id);
-        let next = if result.is_ok() && !state.stop.is_cancelled() {
+        let proactive = options.wake.is_some();
+        if let Some(batch) = &options.wake {
+            if result.is_err() {
+                let _ = batch.release(&state, matches!(result, Err(crate::Error::Cancelled)));
+            }
+            state.assistant_changed();
+        }
+        drop(options.assistant_lock);
+        let next = if (result.is_ok() || proactive) && !state.stop.is_cancelled() {
             promote_next(&state, &e.session, &mut runs)
                 .await
                 .ok()
@@ -806,11 +818,16 @@ impl Engine {
                 &parts,
                 &model,
                 delivery,
-                delegated.then_some(Delegation {
-                    brief: &text,
-                    status,
-                    reason,
-                }),
+                |db| {
+                    delegated
+                        .then_some(Delegation {
+                            brief: &text,
+                            status,
+                            reason,
+                        })
+                        .map(|brief| brief.store(db, &session_id))
+                        .transpose()
+                },
             )?;
             let mut receipt = json!({"messageId":message_id,"status":delivery});
             if let Some(task) = task {
@@ -884,6 +901,47 @@ impl Engine {
         launch(self.clone(), started);
         receipt["runId"] = json!(run_id);
         Ok(receipt)
+    }
+}
+
+impl Engine {
+    pub(crate) async fn wake_assistant(self: &Arc<Self>) -> Result<()> {
+        use crate::assistant::ID;
+        let mut runs = self.runs.lock().await;
+        if self.stop.is_cancelled()
+            || runs.values().any(|r| r.session == ID)
+            || !self.db.queued(ID)?.is_empty()
+        {
+            return Ok(());
+        }
+        let model = self.assistant_session()?["model"]
+            .as_str()
+            .filter(|m| catalog::valid_id(m))
+            .ok_or_else(|| err("Модель ассистента недоступна"))?
+            .to_owned();
+        let (root, default_workspace, mut options, input, bounds) =
+            prepare(self, ID, &model).await?;
+        let Some(batch) = self.claim_updates()? else {
+            return Ok(());
+        };
+        options.wake = Some(batch);
+        let started = register(
+            self,
+            &mut runs,
+            Launch {
+                session_id: ID.into(),
+                message_id: String::new(),
+                model,
+                root,
+                default_workspace,
+                options,
+                input,
+                bounds,
+            },
+        );
+        drop(runs);
+        launch(self.clone(), started);
+        Ok(())
     }
 }
 

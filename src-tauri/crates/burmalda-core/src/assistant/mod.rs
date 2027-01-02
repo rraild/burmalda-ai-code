@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 mod lifecycle;
 mod queries;
+mod wake;
 pub(crate) use lifecycle::Delegation;
+pub(crate) use wake::Batch;
 mod tools;
 pub(crate) use tools::{arguments, schemas};
 

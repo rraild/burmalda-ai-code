@@ -49,6 +49,21 @@ pub struct EngineConfig {
 pub struct Engine {
     #[cfg(test)]
     model_requests: Option<tokio::sync::mpsc::UnboundedSender<tests::ModelRequest>>,
+    inner: Arc<EngineState>,
+}
+
+// Workers keep a Weak reference between ticks, preserving the &self startup
+// API for clients that have not yet put the Engine into an Arc.
+impl std::ops::Deref for Engine {
+    type Target = EngineState;
+    fn deref(&self) -> &EngineState {
+        &self.inner
+    }
+}
+
+#[doc(hidden)]
+pub struct EngineState {
+    assistant_lock: PathBuf,
     events: Arc<dyn EventSink>,
     opener: Arc<dyn LinkOpener>,
     voice: voice::Voice,
@@ -141,30 +156,33 @@ impl Engine {
         Ok(Self {
             #[cfg(test)]
             model_requests: None,
-            events,
-            opener,
-            voice: voice::Voice::new(dir.join("models"))?,
-            background: Default::default(),
-            stop: CancellationToken::new(),
-            mcp,
-            catalog: Default::default(),
-            approvals: Default::default(),
-            questions: Default::default(),
-            grants: Default::default(),
-            runs: Mutex::default(),
-            db,
-            attachments,
-            pending: Default::default(),
-            browsers,
-            secondary_browser_dir: browser_dir,
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(20))
-                .read_timeout(Duration::from_secs(150))
-                .user_agent(llm::codex::user_agent())
-                .build()?,
-            login: Mutex::default(),
-            refresh: Mutex::default(),
+            inner: Arc::new(EngineState {
+                assistant_lock: dir.join("assistant.lock"),
+                events,
+                opener,
+                voice: voice::Voice::new(dir.join("models"))?,
+                background: Default::default(),
+                stop: CancellationToken::new(),
+                mcp,
+                catalog: Default::default(),
+                approvals: Default::default(),
+                questions: Default::default(),
+                grants: Default::default(),
+                runs: Mutex::default(),
+                db,
+                attachments,
+                pending: Default::default(),
+                browsers,
+                secondary_browser_dir: browser_dir,
+                client: reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .connect_timeout(Duration::from_secs(20))
+                    .read_timeout(Duration::from_secs(150))
+                    .user_agent(llm::codex::user_agent())
+                    .build()?,
+                login: Mutex::default(),
+                refresh: Mutex::default(),
+            }),
         })
     }
 
@@ -174,6 +192,7 @@ impl Engine {
         if jobs.is_none() && !self.stop.is_cancelled() {
             *jobs = Some(vec![
                 self.mcp.start(self.events.clone()),
+                self.assistant_worker(),
                 pool::timer(self.db.clone(), self.events.clone(), self.stop.clone()),
             ]);
         }
@@ -194,7 +213,7 @@ impl Engine {
     }
 }
 
-impl Drop for Engine {
+impl Drop for EngineState {
     fn drop(&mut self) {
         self.stop.cancel();
         if self.secondary_browser_dir.is_some() {

@@ -49,6 +49,8 @@ pub struct Options {
     pub access: tools::access::Access,
     pub model: crate::llm::catalog::Model,
     pub effort: &'static str,
+    pub(crate) assistant_lock: Option<std::fs::File>,
+    pub(crate) wake: Option<crate::assistant::Batch>,
 }
 
 // System instructions for a chat turn, shared with manual `/compact` so the
@@ -83,7 +85,11 @@ pub async fn run(
     stop: &CancellationToken,
     inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
-    let (catalog, schemas, developer) = if e.session == crate::assistant::ID {
+    let (catalog, schemas, developer) = if let Some(batch) = &options.wake {
+        // A notification is not an instruction from the user. No side effects.
+        let developer = state.assistant_prompt()? + &batch.prompt();
+        (std::sync::Arc::default(), Vec::new(), developer)
+    } else if e.session == crate::assistant::ID {
         (
             std::sync::Arc::default(),
             crate::assistant::schemas(),
@@ -337,6 +343,22 @@ pub(crate) async fn run_loop(
             id = live.next() => { redirect = Some(id); Ok(()) },
             result=state.respond(e,&body,&mut step,&mut turn,crate::pool::AccountPolicy::Normal)=>result,
         };
+        if options.wake.is_some() {
+            if let Err(error) = outcome {
+                return Err(error);
+            }
+            if stop.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if step.text.trim().is_empty()
+                || step
+                    .output
+                    .iter()
+                    .any(|item| item["type"] == "function_call")
+            {
+                return Err(err("Вместо уведомления ожидалось текстовое сообщение"));
+            }
+        }
         let final_text = step.text.clone();
         let mut parts = vec![];
         if !step.reasoning.is_empty() {
@@ -392,6 +414,18 @@ pub(crate) async fn run_loop(
         let key = if child || (redirect.is_some() && parts.len() == 1) {
             None
         } else {
+            if let Some(batch) = &options.wake {
+                state.db.store_message(
+                    &crate::db::id(),
+                    &e.session,
+                    "assistant",
+                    &parts,
+                    model,
+                    "sent",
+                    |db| batch.acknowledge(db),
+                )?;
+                return Ok(final_text);
+            }
             Some(state.db.append(&e.session, "assistant", &parts, model)?)
         };
         // Replay paired placeholders before starting tools. A follow-up can

@@ -1,4 +1,5 @@
 use super::*;
+mod wake;
 use crate::{llm::types::Step, tests::ModelRequest};
 use std::{sync::Arc, time::Duration};
 use tokio::{

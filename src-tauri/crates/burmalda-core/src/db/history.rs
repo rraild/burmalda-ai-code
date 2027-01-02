@@ -388,12 +388,12 @@ impl Db {
         model: &str,
         status: &str,
     ) -> Result<String> {
-        self.store_message(key, session, role, parts, model, status, None)?;
+        self.store_message(key, session, role, parts, model, status, |_| Ok(()))?;
         Ok(key.to_owned())
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn store_message(
+    pub fn store_message<T>(
         &self,
         key: &str,
         session: &str,
@@ -401,8 +401,8 @@ impl Db {
         parts: &[Value],
         model: &str,
         status: &str,
-        delegation: Option<crate::assistant::Delegation<'_>>,
-    ) -> Result<Option<String>> {
+        on_insert: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+    ) -> Result<T> {
         if key.is_empty() || key.len() > 64 || !matches!(status, "queued" | "sent") {
             return Err(err("Некорректное сообщение"));
         }
@@ -476,11 +476,9 @@ impl Db {
                 .map_err(|_| err("Вложение уже прикреплено к другому сообщению"))?;
             }
         }
-        let task = delegation
-            .map(|brief| brief.store(&tx, session))
-            .transpose()?;
+        let result = on_insert(&tx)?;
         tx.commit()?;
-        Ok(task)
+        Ok(result)
     }
     // Queued messages keep their creation order. On sending, the message moves
     // to the end of the conversation so the answer to the previous turn stays above.
