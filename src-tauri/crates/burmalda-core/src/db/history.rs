@@ -177,7 +177,7 @@ impl Db {
             |r| r.get(0),
         )?;
         tx.execute(
-            "UPDATE sessions SET workspace_id=? WHERE workspace_id IS NULL",
+            "UPDATE sessions SET workspace_id=? WHERE workspace_id IS NULL OR kind='assistant'",
             [&key],
         )?;
         tx.commit()?;
@@ -234,7 +234,7 @@ impl Db {
     }
     pub fn sessions(&self) -> Result<Vec<Value>> {
         let db = self.conn()?;
-        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id,effort,access FROM sessions ORDER BY updated_at DESC,rowid DESC")?;
+        let mut q=db.prepare("SELECT id,title,model,updated_at,workspace_id,effort,access FROM sessions WHERE kind='chat' ORDER BY updated_at DESC,rowid DESC")?;
         Ok(q.query_map([],|r|Ok(json!({
             "id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"model":r.get::<_,String>(2)?,
             "workspaceId":r.get::<_,Option<String>>(4)?,"updatedAt":r.get::<_,i64>(3)?,
@@ -293,13 +293,13 @@ impl Db {
     // second background attempt if two turns were somehow reported at once.
     pub fn claim_title_generation(&self, session: &str) -> Result<bool> {
         Ok(self.conn()?.execute(
-            "UPDATE sessions SET title_ready=1 WHERE id=? AND title_ready=0 AND title_locked=0",
+            "UPDATE sessions SET title_ready=1 WHERE id=? AND kind='chat' AND title_ready=0 AND title_locked=0",
             [session],
         )? == 1)
     }
     pub fn set_generated_title(&self, session: &str, title: &str) -> Result<bool> {
         Ok(self.conn()?.execute(
-            "UPDATE sessions SET title=? WHERE id=? AND title_locked=0",
+            "UPDATE sessions SET title=? WHERE id=? AND kind='chat' AND title_locked=0",
             params![title, session],
         )? == 1)
     }
@@ -863,7 +863,7 @@ impl Db {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let source: Option<(Option<String>, String, String, String, String)> = tx
             .query_row(
-                "SELECT workspace_id,title,model,effort,access FROM sessions WHERE id=?",
+                "SELECT workspace_id,title,model,effort,access FROM sessions WHERE id=? AND kind='chat'",
                 [session],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )

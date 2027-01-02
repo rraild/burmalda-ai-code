@@ -150,6 +150,28 @@ impl Db {
                 "ALTER TABLE session_context ADD COLUMN limit_tokens INTEGER NOT NULL DEFAULT 0",
             )?;
         }
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !tx
+            .prepare("SELECT * FROM sessions")?
+            .column_names()
+            .contains(&"kind")
+        {
+            tx.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK(kind IN ('chat','assistant'))")?;
+        }
+        tx.execute_batch(include_str!("db/assistant.sql"))?;
+        // A fresh profile gets its first workspace in ensure_default_workspace.
+        let defaults = Settings::default();
+        tx.execute("INSERT INTO sessions(id,kind,workspace_id,title,model,effort,created_at,updated_at,title_locked,title_ready)
+            VALUES ('assistant','assistant',(SELECT id FROM workspaces WHERE is_default=1 LIMIT 1),
+                    'Burmalda Assistant',?1,?2,?3,?3,1,1) ON CONFLICT(id) DO NOTHING",
+            params![defaults.model,defaults.effort,now()])?;
+        if !tx
+            .prepare("SELECT 1 FROM sessions WHERE id='assistant' AND kind='assistant'")?
+            .exists([])?
+        {
+            return Err(err("Зарезервированный идентификатор ассистента уже занят"));
+        }
+        tx.commit()?;
         Ok(Self(Arc::new(Mutex::new(c))))
     }
     pub fn conn(&self) -> Result<MutexGuard<'_, Connection>> {

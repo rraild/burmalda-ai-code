@@ -1,4 +1,5 @@
 mod agent;
+mod assistant;
 mod attachments;
 mod auth;
 mod browser;

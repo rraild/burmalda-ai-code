@@ -153,8 +153,11 @@ impl Engine {
         }
         self.db.conn()?.execute(
             "UPDATE sessions SET model=?,effort=? WHERE id=?",
-            [model, effort, session_id],
+            [&model, &effort, &session_id],
         )?;
+        if session_id == crate::assistant::ID {
+            self.assistant_changed();
+        }
         Ok(())
     }
 }
@@ -288,6 +291,7 @@ impl Engine {
     }
 
     pub async fn sessions_access(&self, session_id: String, access: Access) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой доступа"));
@@ -308,6 +312,7 @@ impl Engine {
         session_id: String,
         workspace_id: Option<String>,
     ) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой папки"));
@@ -328,6 +333,7 @@ impl Engine {
     }
 
     pub fn sessions_rename(&self, session_id: String, title: String) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         if title.trim().is_empty() {
             return Err(err("Введите название чата"));
         }
@@ -352,6 +358,7 @@ impl Engine {
     }
 
     pub async fn sessions_delete(&self, session_id: String) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Сначала остановите генерацию"));
