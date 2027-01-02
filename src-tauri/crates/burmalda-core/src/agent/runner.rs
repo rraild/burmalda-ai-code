@@ -201,42 +201,43 @@ pub(crate) async fn compact_now(
     child: bool,
     compacted: &mut bool,
 ) -> Result<CompactOutcome> {
-    let Some(k) = compact::choose_split(input, bounds, limit) else {
+    let Some(mut k) = compact::choose_split(input, bounds, limit) else {
         return Ok(CompactOutcome::Skipped);
     };
-    let entries = compact::transcript(input, &bounds[..=k]);
-    if entries.is_empty() {
-        return Ok(CompactOutcome::Skipped);
-    }
     let before = compact::estimate_tokens(input);
     if !child {
         context_event(e, before, limit, true, *compacted, None);
     }
     let result = async {
-        let split = bounds[k].start;
         let (previous, prior) = compact::requests::previous(input, bounds[0].start);
-        let upto = if child {
-            None
-        } else {
-            Some(
-                bounds[k - 1]
-                    .seq
-                    .ok_or_else(|| err("Нет номера сообщения для сжатия"))?,
-            )
+        let system = compact::estimate_tokens(&input[..1]);
+        let wrapper = compact::estimate_tokens(&[types::summary_message("")]);
+        let (plan, upto, fixed, users) = loop {
+            let split = bounds[k].start;
+            let upto = if child {
+                None
+            } else {
+                Some(
+                    bounds[k - 1]
+                        .seq
+                        .ok_or_else(|| err("Нет номера сообщения для сжатия"))?,
+                )
+            };
+            let users = match upto {
+                Some(seq) => state.db.compaction_requests(&e.session, seq)?,
+                None => compact::requests::child_requests(&input[bounds[0].start..split], prior),
+            };
+            let fixed = system + compact::estimate_tokens(&input[split..]);
+            let protect_latest = !bounds[k..].iter().any(|b| b.user);
+            match compact::Handoff::new(limit, fixed + wrapper, &users, protect_latest) {
+                Ok(plan) => break (plan, upto, fixed, users),
+                // A large active prompt can need more than its usual share.
+                // Retry once, keeping only the last complete step verbatim.
+                Err(_) if k + 1 < bounds.len() => k = bounds.len() - 1,
+                Err(error) => return Err(error),
+            }
         };
-        let users = match upto {
-            Some(seq) => state.db.compaction_requests(&e.session, seq)?,
-            None => compact::requests::child_requests(&input[bounds[0].start..split], prior),
-        };
-        let fixed =
-            compact::estimate_tokens(&input[..1]) + compact::estimate_tokens(&input[split..]);
-        let protect_latest = !bounds[k..].iter().any(|b| b.user);
-        let plan = compact::Handoff::new(
-            limit,
-            fixed + compact::estimate_tokens(&[types::summary_message("")]),
-            &users,
-            protect_latest,
-        )?;
+        let entries = compact::transcript(input, &bounds[..=k], &users);
         let silent = e.silent();
         let summary = plan
             .summarize(&entries, previous, |text| {
@@ -359,6 +360,9 @@ pub(crate) async fn run_loop(
             .await
             {
                 Ok(CompactOutcome::Compacted(tokens)) => context_tokens = tokens,
+                Ok(CompactOutcome::Failed(reason)) if compact::estimate_tokens(&input) >= limit => {
+                    return Err(err(reason));
+                }
                 Ok(CompactOutcome::Skipped | CompactOutcome::Failed(_)) => {}
                 Err(error) => return Err(error),
             }

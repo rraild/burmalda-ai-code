@@ -39,19 +39,27 @@ fn excerpt(text: &str, budget: usize) -> String {
     if text.chars().count() <= budget {
         return text.to_owned();
     }
-    // Prefer lists, constraints and references from the middle over filler.
+    // Search only between the retained edges, so numbered requirements
+    // near the beginning or end aren't duplicated in the middle.
+    let edge = budget / 2;
+    let start = text.char_indices().nth(edge).unwrap().0;
+    let end = text.char_indices().rev().nth(edge).unwrap().0;
     let mut points = String::new();
     let mut room = budget / 2;
-    for line in text.lines().skip(1) {
+    for line in text[start..end].split_inclusive('\n').skip(1) {
         if room < 24 {
             break;
         }
+        let Some(line) = line.strip_suffix('\n') else {
+            break;
+        };
         let s = line.trim_start();
         if s.starts_with(['-', '*', '@', '['])
             || s.starts_with(char::is_numeric)
             || s.contains('@')
             || s.contains("не ")
             || s.contains("Не ")
+            || s.to_lowercase().contains("обязател")
         {
             let point = clip(line, room.min(300) - 1);
             room -= point.chars().count() + 1;
@@ -72,10 +80,18 @@ pub fn block(requests: &[String], available: usize, protect_latest: bool) -> Str
     };
     let budget = available.min(QUOTE_CHARS);
     let size = latest.chars().count();
-    let (mut left, older) = if !protect_latest && size > budget {
-        (budget, requests)
+    // A giant active request is exempt from the soft cap. Don't let it
+    // evict even a short initial specification when the window has space.
+    let (mut left, older) = if protect_latest || size <= budget {
+        (
+            budget
+                .saturating_sub(size)
+                .max(budget / 4)
+                .min(available.saturating_sub(size)),
+            older,
+        )
     } else {
-        (budget.saturating_sub(size), older)
+        (budget, requests)
     };
     let mut first_full = older.len();
     let sep = BETWEEN.chars().count();
@@ -101,7 +117,11 @@ pub fn block(requests: &[String], available: usize, protect_latest: bool) -> Str
         let count = first_full.min(room / (96 + sep));
         if let Some(share) = room.checked_div(count) {
             let per = share - sep;
-            for text in &older[first_full - count..first_full] {
+            // Keep the initial specification as well as the latest amendments.
+            let selected = older[..1]
+                .iter()
+                .chain(&older[first_full - count + 1..first_full]);
+            for text in selected {
                 out.push_str(&excerpt(text, per));
                 out.push_str(BETWEEN);
             }
@@ -137,6 +157,22 @@ mod tests {
         assert!(quotes.chars().count() <= QUOTE_CHARS + HEADER.chars().count());
         let huge = "я".repeat(QUOTE_CHARS + 500);
         assert!(block(std::slice::from_ref(&huge), QUOTE_CHARS, true).ends_with(&huge));
+    }
+
+    #[test]
+    fn exact_soft_limit_does_not_displace_the_spec_after_a_followup() {
+        let users = ["1. Без новых зависимостей".into(), "я".repeat(QUOTE_CHARS)];
+        let quotes = block(&users, 60_000, false);
+        assert!(quotes.contains(&users[0]) && quotes.ends_with(&users[1]));
+        let long = format!(
+            "ТЗ\n1. API\n{}\nОбязателен режим XYZ\n{}\n2. БД",
+            "а".repeat(13_000),
+            "б".repeat(13_000)
+        );
+        let clipped = excerpt(&long, 1_000);
+        for key in ["1. API", "Обязателен режим XYZ", "2. БД"] {
+            assert_eq!(clipped.matches(key).count(), 1);
+        }
     }
 
     #[test]

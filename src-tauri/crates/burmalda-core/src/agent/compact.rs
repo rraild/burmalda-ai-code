@@ -198,7 +198,8 @@ fn content_text(content: &Value) -> String {
 // outputs and long messages are clipped per entry so one huge command cannot
 // dominate the transcript.
 pub fn transcript_entries(items: &[Value]) -> Vec<String> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
+    let mut calls = std::collections::HashMap::new();
     for item in items {
         let entry = match item["type"].as_str().unwrap_or_default() {
             "message" => {
@@ -215,6 +216,9 @@ pub fn transcript_entries(items: &[Value]) -> Vec<String> {
                 format!("[{role}]\n{}", clip(&text, MAX_MESSAGE_CHARS))
             }
             "function_call" => {
+                if let Some(id) = item["call_id"].as_str() {
+                    calls.insert(id, entries.len());
+                }
                 let name = item["name"].as_str().unwrap_or_default();
                 let arguments = item["arguments"].as_str().unwrap_or_default();
                 format!(
@@ -227,7 +231,13 @@ pub fn transcript_entries(items: &[Value]) -> Vec<String> {
                 if text.trim().is_empty() {
                     continue;
                 }
-                format!("[Результат инструмента]\n{}", clip(&text, MAX_OUTPUT_CHARS))
+                let result = format!("[Результат инструмента]\n{}", clip(&text, MAX_OUTPUT_CHARS));
+                if let Some(index) = item["call_id"].as_str().and_then(|id| calls.remove(id)) {
+                    entries[index].push_str("\n\n");
+                    entries[index].push_str(&result);
+                    continue;
+                }
+                result
             }
             // Reasoning (including its summary and encrypted payload) is for
             // replay only. Decisions come from messages and tool exchanges.
@@ -238,17 +248,25 @@ pub fn transcript_entries(items: &[Value]) -> Vec<String> {
     entries
 }
 
-// A replay boundary includes the raw model output AND all corresponding
-// tool results. Use that same atomic unit inside the summarizer, too.
-pub fn transcript(input: &[Value], bounds: &[Boundary]) -> Vec<String> {
-    bounds
-        .windows(2)
-        .filter_map(|pair| {
-            let items = &input[pair[0].start..pair[1].start];
-            let step = transcript_entries(items).join("\n\n");
-            (!step.is_empty()).then_some(step)
-        })
-        .collect()
+// New user turns are the suffix of the original requests through upto_seq.
+// Use those texts instead of expanded @files. Map the *whole* specification,
+// even when only an excerpt will fit in the deterministic quote block later.
+// A replay boundary is indivisible; within the transcript, independent tool
+// pairs from a large parallel step may go to different maps.
+pub fn transcript(input: &[Value], bounds: &[Boundary], users: &[String]) -> Vec<String> {
+    let count = bounds.windows(2).filter(|pair| pair[0].user).count();
+    let mut prompts = users.iter().skip(users.len().saturating_sub(count));
+    let mut entries = Vec::new();
+    for pair in bounds.windows(2) {
+        if pair[0].user
+            && let Some(prompt) = prompts.next()
+        {
+            entries.push(format!("[Пользователь]\n{prompt}"));
+        } else {
+            entries.extend(transcript_entries(&input[pair[0].start..pair[1].start]));
+        }
+    }
+    entries
 }
 
 fn batches(entries: &[String], capacity: usize) -> Vec<&[String]> {
@@ -271,10 +289,24 @@ fn batches(entries: &[String], capacity: usize) -> Vec<&[String]> {
 }
 
 fn chunk_entries(entries: &[String], capacity: usize) -> Vec<String> {
-    batches(entries, capacity)
-        .into_iter()
-        .map(|batch| batch.join("\n\n"))
-        .collect()
+    assert!(capacity > 0);
+    let mut chunks = Vec::new();
+    for batch in batches(entries, capacity) {
+        // An oversized specification is alone in its batch. Split on Unicode
+        // boundaries, without dropping its middle or using extra model calls
+        // for ordinary tool steps.
+        if let [entry] = batch {
+            let mut rest = entry.as_str();
+            while let Some((end, _)) = rest.char_indices().nth(capacity) {
+                chunks.push(rest[..end].to_owned());
+                rest = &rest[end..];
+            }
+            chunks.push(rest.to_owned());
+        } else {
+            chunks.push(batch.join("\n\n"));
+        }
+    }
+    chunks
 }
 
 #[cfg(test)]
@@ -432,17 +464,14 @@ mod tests {
             json!({"type":"unknown"}),
         ];
         let entries = transcript_entries(&items);
-        assert_eq!(entries.len(), 5, "{entries:?}");
+        assert_eq!(entries.len(), 4, "{entries:?}");
         assert_eq!(entries[0], "[Пользователь]\nнайди файл");
         assert!(entries[1].contains("[изображение]"));
-        assert_eq!(
-            entries[2],
-            "[Вызов инструмента read_file]\n{\"path\":\"a.txt\"}"
-        );
-        assert!(entries[3].starts_with("[Результат инструмента]\nxxx"));
-        assert!(entries[3].contains("… сокращено …"));
-        assert!(entries[3].ends_with("error: путь.rs\nexit_code: 1"));
-        assert!(entries[4].contains("снимок") && entries[4].contains("[изображение]"));
+        assert!(entries[2].starts_with("[Вызов инструмента read_file]\n{\"path\":\"a.txt\"}"));
+        assert!(entries[2].contains("[Результат инструмента]\nxxx"));
+        assert!(entries[2].contains("… сокращено …"));
+        assert!(entries[2].ends_with("error: путь.rs\nexit_code: 1"));
+        assert!(entries[3].contains("снимок") && entries[3].contains("[изображение]"));
         for noise in ["думаю", "opaque", "only-secret", "data:"] {
             assert!(!entries.join("").contains(noise));
         }
@@ -488,11 +517,46 @@ mod tests {
             user: start == 2,
         });
         let mut entries = vec!["X".repeat(CHUNK_CHARS - 100)];
-        entries.extend(transcript(&items, &bounds));
+        entries.extend(transcript(&items, &bounds, &[]));
         let chunks = chunk_entries(&entries, CHUNK_CHARS);
         assert_eq!(chunks.len(), 2);
         assert!(!chunks[0].contains("cargo"));
         assert!(chunks[1].contains("cargo test") && chunks[1].contains("яяя"));
+    }
+
+    #[test]
+    fn maps_keep_the_whole_spec_and_match_parallel_calls_by_id() {
+        let spec = format!(
+            "{}\nОбязателен режим XYZ\n{}",
+            "я".repeat(13_000),
+            "🦀".repeat(13_000)
+        );
+        let mut items = vec![user("не копировать из раскрытого @файла")];
+        for i in 0..5 {
+            items.push(call(&i.to_string(), "bash", &format!("cmd{i}")));
+        }
+        for i in (0..5).rev() {
+            items.push(output(
+                &i.to_string(),
+                &format!("res{i}{}", "x".repeat(4_000)),
+            ));
+        }
+        let bounds = [0, 1, items.len()].map(|start| Boundary {
+            start,
+            user: start == 0,
+            seq: None,
+        });
+        let entries = transcript(&items, &bounds, &["раньше".into(), spec.clone()]);
+        let chunks = chunk_entries(&entries, 12_000);
+        assert_eq!(chunks[..3].concat(), format!("[Пользователь]\n{spec}"));
+        assert!(chunks.iter().all(|s| s.chars().count() <= 12_000));
+        for i in 0..5 {
+            assert!(
+                chunks
+                    .iter()
+                    .any(|s| s.contains(&format!("cmd{i}")) && s.contains(&format!("res{i}")))
+            );
+        }
     }
 
     #[test]

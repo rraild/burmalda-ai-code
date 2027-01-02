@@ -75,9 +75,6 @@ impl Handoff {
         } else {
             let mut extracts = Vec::with_capacity(chunks.len());
             for (i, chunk) in chunks.into_iter().enumerate() {
-                if chunk.chars().count() > self.input {
-                    return Err(err("Один шаг с инструментами превышает окно модели"));
-                }
                 let prompt = format!("Независимая выжимка фрагмента №{}:\n\n{chunk}", i + 1);
                 extracts.push(ask(prompt).await?);
             }
