@@ -4,6 +4,8 @@ use crate::{
 };
 use serde_json::Value;
 
+pub(super) mod requests;
+
 // Auto-compaction starts when the known context size reaches this share of the
 // model window. The newest part that fits `KEEP_FRACTION` stays verbatim.
 pub const COMPACT_AT: f64 = 0.8;
@@ -278,7 +280,7 @@ pub fn chunk_entries(entries: &[String]) -> Vec<String> {
 
 // Rolled summary: every chunk is merged with the summary of all previous
 // chunks, so even a long history is covered by bounded model requests.
-pub async fn summarize<F, Fut>(chunks: Vec<String>, mut call: F) -> Result<String>
+pub async fn summarize<F, Fut>(chunks: Vec<String>, previous: &str, mut call: F) -> Result<String>
 where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<String>>,
@@ -286,7 +288,7 @@ where
     if chunks.is_empty() {
         return Err(err("Нет данных для сжатия контекста"));
     }
-    let mut summary = String::new();
+    let mut summary = previous.to_owned();
     for chunk in chunks {
         let prompt = if summary.is_empty() {
             format!("Фрагмент истории:\n\n{chunk}")
@@ -533,7 +535,7 @@ mod tests {
         assert!(chunk_entries(&[]).is_empty());
 
         let seen = RefCell::new(Vec::new());
-        let summary = summarize(chunks, |prompt| {
+        let summary = summarize(chunks, "", |prompt| {
             seen.borrow_mut().push(prompt);
             let answer = if seen.borrow().len() == 1 {
                 "первая сводка".to_owned()
@@ -551,10 +553,10 @@ mod tests {
         assert!(calls[1].contains("Предыдущая сводка:\n\nпервая сводка"));
         assert!(calls[1].contains("Новый фрагмент истории:"));
 
-        let empty = summarize(vec!["x".into()], |_| async { Ok("   ".to_owned()) }).await;
+        let empty = summarize(vec!["x".into()], "", |_| async { Ok("   ".to_owned()) }).await;
         assert!(empty.unwrap_err().to_string().contains("пустую сводку"));
         assert!(
-            summarize(Vec::new(), |_| async { Ok(String::new()) })
+            summarize(Vec::new(), "", |_| async { Ok(String::new()) })
                 .await
                 .is_err()
         );

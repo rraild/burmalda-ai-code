@@ -204,12 +204,21 @@ pub(crate) async fn compact_now(
     let Some(k) = compact::choose_split(input, bounds, limit) else {
         return Ok(CompactOutcome::Skipped);
     };
-    let mut entries = compact::transcript_entries(&input[1..bounds[0].start]);
-    entries.extend(compact::transcript(input, &bounds[..=k]));
-    let chunks = compact::chunk_entries(&entries);
-    if chunks.is_empty() {
+    let entries = compact::transcript(input, &bounds[..=k]);
+    if entries.is_empty() {
         return Ok(CompactOutcome::Skipped);
     }
+    let (previous, prior) = compact::requests::previous(input, bounds[0].start);
+    let requests = if child {
+        compact::requests::child_requests(&input[bounds[0].start..bounds[k].start], prior)
+    } else {
+        let seq = bounds[k - 1]
+            .seq
+            .ok_or_else(|| err("Нет номера сообщения для сжатия"))?;
+        state.db.compaction_requests(&e.session, seq)?
+    };
+    let quotes = compact::requests::block(&requests, usize::MAX);
+    let chunks = compact::chunk_entries(&entries);
     if !child {
         context_event(
             e,
@@ -221,12 +230,12 @@ pub(crate) async fn compact_now(
         );
     }
     let silent = e.silent();
-    let summary = compact::summarize(chunks, |text| {
+    let summary = compact::summarize(chunks, previous, |text| {
         summarize_once(state, &silent, options, stop, text)
     })
     .await;
     let summary = match summary {
-        Ok(summary) => summary,
+        Ok(summary) => summary + &quotes,
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(error) => {
             let reason = error.to_string();
