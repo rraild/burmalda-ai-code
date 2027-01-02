@@ -3,21 +3,29 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing signed release tag to retry from main (vX.Y.Z)
+        required: true
+        type: string
 
-permissions:
-  actions: read
-  contents: write
+permissions: {}
 
 concurrency:
   group: windows-release
   cancel-in-progress: false
 
 jobs:
-  release:
+  prepare:
     runs-on: windows-latest
-    timeout-minutes: 50
-    env:
-      CLI_PATH: src-tauri/target/nsis-cli/burmalda.exe
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      object: ${{ steps.version.outputs.object }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,12 +35,13 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
+          RETRY_TAG: ${{ inputs.tag }}
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $tag = "v$version"
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Check release version' }
-          $retry = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ceq 'refs/heads/main'
-          if (!$retry -and $env:GITHUB_REF -cne "refs/tags/$tag") { throw 'Unexpected ref' }
+          $retry = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+          if ($retry -and $env:GITHUB_REF -cne 'refs/heads/main') { throw 'Retry only from main' }
+          $tag = if ($retry) { $env:RETRY_TAG } else { $env:GITHUB_REF_NAME }
+          if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'Expected vX.Y.Z' }
+          $version = $tag.Substring(1)
           $head = git rev-parse --verify "refs/tags/$tag^{commit}"
           if ($LASTEXITCODE) { throw 'Missing release tag' }
           if (!$retry -and ((git rev-parse origin/main) -ne $head -or (git rev-parse HEAD) -ne $head)) { throw 'Expected the tag at the tip of main' }
@@ -48,6 +57,12 @@ jobs:
           git switch --detach $head
           if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $head) { throw 'Could not check out release commit' }
           if ((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -ne $version -or (Get-Content package.json -Raw | ConvertFrom-Json).version -ne $version) { throw 'Check package versions' }
+          $workspace = cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$workspace.packages -or ($workspace.packages | Where-Object version -ne $version)) { throw 'Check workspace versions' }
+          $notes = "releases/$tag.md"
+          if (!(Test-Path -LiteralPath $notes -PathType Leaf) -or (Get-Content $notes -Encoding utf8) -cnotcontains 'macOS arm64 · unsigned') {
+            throw "Expected a separate 'macOS arm64 · unsigned' line in $notes"
+          }
           $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --slurp | ConvertFrom-Json
           if ($LASTEXITCODE) { throw 'Could not check existing releases' }
           foreach ($page in $releases) {
@@ -55,9 +70,87 @@ jobs:
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "object=$($ref.object.sha)" >> $env:GITHUB_OUTPUT
-          'notes<<END_RELEASE_NOTES' >> $env:GITHUB_OUTPUT
-          Get-Content "releases/$tag.md" >> $env:GITHUB_OUTPUT
-          'END_RELEASE_NOTES' >> $env:GITHUB_OUTPUT
+          "sha=$head" >> $env:GITHUB_OUTPUT
+
+  macos:
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      TARGET: aarch64-apple-darwin
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a native Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: pnpm install --frozen-lockfile
+      - name: Build the ad-hoc app and sign the updater archive
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY//[[:space:]]/}" ]]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY for macOS updater"
+            exit 1
+          fi
+          pnpm tauri build --ci --target "$TARGET" --config "$GITHUB_WORKSPACE/src-tauri/tauri.macos.release.conf.json" -- --locked
+      - name: Verify app, DMG and signed updater archive
+        run: bash .github/scripts/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burmalda-macos-arm64-release
+          path: ${{ runner.temp }}/macos-release/
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [prepare, macos]
+    runs-on: windows-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+      actions: read
+    env:
+      CLI_PATH: src-tauri/target/nsis-cli/burmalda.exe
+      TAG: ${{ needs.prepare.outputs.tag }}
+      TAG_OBJECT: ${{ needs.prepare.outputs.object }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: burmalda-macos-arm64-release
+          path: ${{ runner.temp }}/macos-release
+      - name: Validate transferred files and read notes from the verified commit
+        id: version
+        run: |
+          ./.github/scripts/check-macos.ps1
+          $delimiter = (New-Guid).Guid
+          "notes<<$delimiter" >> $env:GITHUB_OUTPUT
+          Get-Content "releases/$env:TAG.md" -Encoding utf8 >> $env:GITHUB_OUTPUT
+          $delimiter >> $env:GITHUB_OUTPUT
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -68,6 +161,14 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: pnpm install --frozen-lockfile
+      - name: Guard against tag changes or a retry after publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $ref.object.sha -ne $env:TAG_OBJECT) { throw 'Release tag changed' }
+          $published = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -or $published -contains $env:TAG) { throw 'Could not confirm unpublished tag' }
       - uses: tauri-apps/tauri-action@v0
         id: bundle
         env:
@@ -84,58 +185,22 @@ jobs:
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
           tauriScript: pnpm tauri
-      - name: Verify the installer and manifest
+      - name: Verify both signed updates and merge the manifest
         run: |
           $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
           if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
-          cargo run --manifest-path src-tauri/Cargo.toml --locked --release --example verify_update -- $installer[0].FullName latest.json
-          if ($LASTEXITCODE) { throw 'Installer verification failed' }
-          # Tauri can preserve additional platforms from an existing draft on retry.
-          $platforms = (Get-Content latest.json -Raw | ConvertFrom-Json).platforms
-          foreach ($platform in $platforms.PSObject.Properties) {
-            if ($platform.Value.url -cne $platforms.'windows-x86_64'.url) { throw 'Expected only the verified NSIS installer in the updater' }
-          }
+          cargo run --manifest-path src-tauri/Cargo.toml --locked --release --example verify_update -- merge $installer[0].FullName $env:MAC_ARCHIVE latest.json
+          if ($LASTEXITCODE) { throw 'Updater verification failed' }
+          "INSTALLER=$($installer[0].FullName)" >> $env:GITHUB_ENV
       - name: Verify the bundled and standalone Windows x64 CLI
-        env:
-          TAG: ${{ steps.version.outputs.tag }}
         run: |
           if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
           $version = & $env:CLI_PATH --version
           if ($LASTEXITCODE -or ($version -join "`n") -cne "burmalda $($env:TAG.Substring(1))") { throw 'Unexpected CLI version' }
-          $installer = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe')
-          if ($installer.Count -ne 1) { throw 'Expected one NSIS package' }
-          ./.github/scripts/test-cli-install.ps1 -Installer $installer[0].FullName -Cli $env:CLI_PATH
+          ./.github/scripts/test-cli-install.ps1 -Installer $env:INSTALLER -Cli $env:CLI_PATH
           if ($LASTEXITCODE) { throw 'CLI installation test failed' }
-      - name: Upload the CLI and match uploaded SHA-256 digests before publishing
+      - name: Replace draft assets, verify all digests and publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.bundle.outputs.releaseId }}
-          TAG: ${{ steps.version.outputs.tag }}
-          TAG_OBJECT: ${{ steps.version.outputs.object }}
-        run: |
-          $path = "repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
-          function Get-VerifiedDraft {
-            $release = gh api $path | ConvertFrom-Json
-            if ($LASTEXITCODE -or !$release.draft -or $release.tag_name -ne $env:TAG) { throw 'Unexpected release' }
-            $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:TAG" | ConvertFrom-Json
-            if ($LASTEXITCODE -or $ref.object.sha -ne $env:TAG_OBJECT) { throw 'Release tag changed' }
-            return $release
-          }
-          $release = Get-VerifiedDraft
-          $cli = Get-Item $env:CLI_PATH
-          # Replace only this draft's CLI asset on retry, never resolve a release by tag.
-          $previous = $release.assets | Where-Object name -eq $cli.Name
-          if ($previous) {
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/assets/$($previous.id)"
-            if ($LASTEXITCODE) { throw 'Could not replace CLI asset' }
-          }
-          gh api --method POST "https://uploads.github.com/$path/assets?name=$($cli.Name)" --input $cli.FullName -H 'Content-Type: application/octet-stream' -H "Content-Length: $($cli.Length)" --silent
-          if ($LASTEXITCODE) { throw 'CLI upload failed' }
-          $release = Get-VerifiedDraft
-          $files = @(Get-Item 'latest.json', 'src-tauri/target/release/bundle/nsis/*-setup.exe', 'src-tauri/target/release/bundle/nsis/*-setup.exe.sig', $env:CLI_PATH)
-          if ($files.Count -ne 4) { throw 'Missing release files' }
-          foreach ($file in $files) {
-            $asset = $release.assets | Where-Object name -eq ($file.Name -replace ' ', '.')
-            if ($asset.digest -ne "sha256:$((Get-FileHash $file.FullName).Hash)") { throw "Digest mismatch: $file" }
-          }
-          gh api --method PATCH $path -F draft=false -f make_latest=true --jq .html_url
+        run: ./.github/scripts/publish-release.ps1
