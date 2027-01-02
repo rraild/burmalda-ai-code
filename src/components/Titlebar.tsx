@@ -120,7 +120,7 @@ export function Titlebar({ open, toggle }: { open: boolean; toggle: () => void }
         onClick={() => navigate(1)}><ArrowRight /></button>
       <AppMenu label="Действия">
         {common}
-        {!macOS && <MenuItem disabled={phase !== 'idle'} onSelect={() => void checkNow()}>Проверить обновления</MenuItem>}
+        <MenuItem disabled={phase !== 'idle'} onSelect={() => void checkNow()}>Проверить обновления</MenuItem>
       </AppMenu>
       <AppMenu label="Файл">
         {common}

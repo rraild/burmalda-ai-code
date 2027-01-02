@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { CircleAlert, Download, LoaderCircle, RefreshCw } from 'lucide-react'
-import { macOS } from '../lib/platform'
 import { useUpdates } from '../stores/updateStore'
 import { useAccounts } from '../stores/accountStore'
 import { useVoice } from '../stores/voiceStore'
@@ -11,14 +10,10 @@ export function UpdateSettings() {
   return (
     <div className="setting update-settings">
       <span>Burmalda AI Code {version}</span>
-      {macOS ? (
-        <span>Обновление вручную через DMG</span>
-      ) : (
-        <button disabled={phase !== 'idle'} onClick={() => checkNow()}>
-          <RefreshCw className={phase === 'checking' ? 'animate-spin' : ''} />
-          {phase === 'checking' ? 'Проверяем…' : 'Проверить обновления'}
-        </button>
-      )}
+      <button disabled={phase !== 'idle'} onClick={() => checkNow()}>
+        <RefreshCw className={phase === 'checking' ? 'animate-spin' : ''} />
+        {phase === 'checking' ? 'Проверяем…' : 'Проверить обновления'}
+      </button>
     </div>
   )
 }
