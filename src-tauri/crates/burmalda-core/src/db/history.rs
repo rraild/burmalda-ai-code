@@ -482,9 +482,20 @@ impl Db {
     }
     // Queued messages keep their creation order. On sending, the message moves
     // to the end of the conversation so the answer to the previous turn stays above.
-    pub fn mark_sent(&self, session: &str, message: &str) -> Result<bool> {
+    // None = no longer queued, Some(started) = sent, possibly starting a task.
+    pub fn mark_sent(
+        &self,
+        session: &str,
+        message: &str,
+        waiting: Option<&str>,
+    ) -> Result<Option<bool>> {
         let mut db = self.conn()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.prepare("SELECT 1 FROM messages m JOIN sessions s ON s.id=m.session_id
+            WHERE m.id=? AND m.session_id=? AND m.assistant_task_id IS NOT NULL AND s.access='full'")?
+            .exists(params![message,session])? {
+            return Err(err("Нельзя отправить бриф ассистента с полным доступом"));
+        }
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq),-1)+1 FROM messages WHERE session_id=?",
             [session],
@@ -494,14 +505,16 @@ impl Db {
             "UPDATE messages SET status='sent',seq=? WHERE id=? AND session_id=? AND status='queued'",
             params![seq, message, session],
         )?;
-        if changed == 1 {
-            tx.execute(
-                "UPDATE sessions SET updated_at=? WHERE id=?",
-                params![now(), session],
-            )?;
+        if changed == 0 {
+            return Ok(None);
         }
+        tx.execute(
+            "UPDATE sessions SET updated_at=? WHERE id=?",
+            params![now(), session],
+        )?;
+        let started = crate::assistant::accept_brief(&tx, session, message, waiting)?;
         tx.commit()?;
-        Ok(changed == 1)
+        Ok(Some(started))
     }
     pub fn queued(&self, session: &str) -> Result<Vec<Queued>> {
         let db = self.conn()?;
@@ -528,10 +541,17 @@ impl Db {
         Ok(list)
     }
     pub fn delete_queued(&self, session: &str, message: &str) -> Result<bool> {
-        Ok(self.conn()?.execute(
+        let mut db = self.conn()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
             "DELETE FROM messages WHERE id=? AND session_id=? AND status='queued'",
             params![message, session],
-        )? == 1)
+        )? == 1;
+        if deleted {
+            crate::assistant::reconcile_queue(&tx, session)?;
+        }
+        tx.commit()?;
+        Ok(deleted)
     }
     pub fn edit_queued(&self, session: &str, message: &str, text: &str) -> Result<bool> {
         let mut db = self.conn()?;
@@ -583,6 +603,7 @@ impl Db {
                 )?;
             }
         }
+        crate::assistant::reconcile_queue(&tx, session)?;
         tx.commit()?;
         Ok(true)
     }
@@ -1246,8 +1267,8 @@ mod tests {
         assert!(!db.edit_queued(&s, "a1", "nope").unwrap());
         assert_eq!(db.queued(&s).unwrap()[0].parts[0]["text"], "second edited");
         // Sending moves the message to the end so the earlier answer stays above.
-        assert!(db.mark_sent(&s, "q1").unwrap());
-        assert!(!db.mark_sent(&s, "q1").unwrap());
+        assert_eq!(db.mark_sent(&s, "q1", None).unwrap(), Some(false));
+        assert_eq!(db.mark_sent(&s, "q1", None).unwrap(), None);
         let order: Vec<String> = db.messages(&s).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(order, ["u1", "q2", "q1"]);
         let context = serde_json::to_string(&db.input(&s, &store).unwrap()).unwrap();
@@ -1256,7 +1277,7 @@ mod tests {
         assert!(db.delete_queued(&s, "q2").unwrap());
         assert!(!db.delete_queued(&s, "q2").unwrap());
         assert!(db.queued(&s).unwrap().is_empty());
-        assert!(!db.mark_sent(&s, "a1").unwrap());
+        assert_eq!(db.mark_sent(&s, "a1", None).unwrap(), None);
     }
     #[test]
     fn replay_after_restart() {

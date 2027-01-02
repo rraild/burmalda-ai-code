@@ -49,7 +49,7 @@ pub struct Options {
     pub access: tools::access::Access,
     pub model: crate::llm::catalog::Model,
     pub effort: &'static str,
-    pub(crate) assistant_lock: Option<std::fs::File>,
+    pub(crate) turn_lock: std::sync::Arc<std::fs::File>,
     pub(crate) wake: Option<crate::assistant::Batch>,
 }
 

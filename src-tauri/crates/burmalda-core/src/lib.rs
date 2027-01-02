@@ -63,7 +63,7 @@ impl std::ops::Deref for Engine {
 
 #[doc(hidden)]
 pub struct EngineState {
-    assistant_lock: PathBuf,
+    turn_locks: PathBuf,
     events: Arc<dyn EventSink>,
     opener: Arc<dyn LinkOpener>,
     voice: voice::Voice,
@@ -153,11 +153,13 @@ impl Engine {
                 .map_or_else(|| dir.join("browser"), |temp| temp.path().to_owned()),
         );
         let mcp = mcp::Manager::new(db.clone())?;
-        Ok(Self {
+        let turn_locks = dir.join("turn-locks");
+        std::fs::create_dir_all(&turn_locks)?;
+        let engine = Self {
             #[cfg(test)]
             model_requests: None,
             inner: Arc::new(EngineState {
-                assistant_lock: dir.join("assistant.lock"),
+                turn_locks,
                 events,
                 opener,
                 voice: voice::Voice::new(dir.join("models"))?,
@@ -183,7 +185,9 @@ impl Engine {
                 login: Mutex::default(),
                 refresh: Mutex::default(),
             }),
-        })
+        };
+        engine.recover_tasks()?;
+        Ok(engine)
     }
 
     /// Start once on the caller's Tokio runtime. Shutdown is terminal.

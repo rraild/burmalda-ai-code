@@ -130,7 +130,13 @@ fn set_status(chat: &mut Value, runs: &Runs, pending: bool) {
     let status = match waiting.and_then(|w| w["status"].as_str()) {
         Some(s @ ("waiting_approval" | "waiting_question")) => s,
         _ if run.is_some() => "running",
-        _ => "idle",
+        // A shared client cannot see the owner's local pending request.
+        _ => match chat["task"]["status"].as_str() {
+            Some("running") => "running",
+            Some("waiting_approval") => "waiting_approval",
+            Some("waiting_question") => "waiting_question",
+            _ => "idle",
+        },
     };
     chat["status"] = json!(status);
     if pending {

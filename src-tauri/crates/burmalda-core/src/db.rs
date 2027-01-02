@@ -159,6 +159,14 @@ impl Db {
             tx.execute_batch("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat' CHECK(kind IN ('chat','assistant'))")?;
         }
         tx.execute_batch(include_str!("db/assistant.sql"))?;
+        if !tx
+            .prepare("SELECT * FROM messages")?
+            .column_names()
+            .contains(&"assistant_task_id")
+        {
+            tx.execute_batch("ALTER TABLE messages ADD COLUMN assistant_task_id TEXT REFERENCES assistant_tasks(id)")?;
+        }
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS delegated_messages ON messages(assistant_task_id) WHERE assistant_task_id IS NOT NULL")?;
         // A fresh profile gets its first workspace in ensure_default_workspace.
         let defaults = Settings::default();
         tx.execute("INSERT INTO sessions(id,kind,workspace_id,title,model,effort,created_at,updated_at,title_locked,title_ready)

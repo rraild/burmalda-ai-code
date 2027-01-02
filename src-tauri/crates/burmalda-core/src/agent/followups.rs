@@ -38,7 +38,8 @@ impl Followups<'_> {
         bounds: &mut Vec<Boundary>,
     ) -> Result<bool> {
         let e = self.events;
-        let _runs = self.state.runs.lock().await;
+        let runs = self.state.runs.lock().await;
+        let waiting = runs.get(&e.run).and_then(|run| run.waiting.as_ref());
         if self.stop.is_cancelled() {
             return Ok(false);
         }
@@ -50,7 +51,9 @@ impl Followups<'_> {
         }
         let start = input.len();
         for item in self.state.db.queued(&e.session)? {
-            if !ids.contains(&item.id) || !self.state.db.mark_sent(&e.session, &item.id)? {
+            if !ids.contains(&item.id)
+                || !self.state.deliver_queued(&e.session, &item.id, waiting)?
+            {
                 continue;
             }
             let seq = self.state.db.message_seq(&item.id)?;
@@ -88,12 +91,60 @@ impl Followups<'_> {
                     continue;
                 }
             };
-            match self.accept(id, input, bounds).await {
+            // The tool itself can be waiting ahead of accept() on the FIFO
+            // runs mutex. Keep polling it until both can make progress. If it
+            // finishes first, still consume the id already read from the inbox.
+            let accept = self.accept(id, input, bounds);
+            tokio::pin!(accept);
+            match tokio::select! {
+                result = &mut work => return (result, accept.await.map(drop)),
+                accepted = &mut accept => accepted,
+            } {
                 Ok(accepted) => analyze |= accepted,
                 Err(error) => return (work.await, Err(error)),
             }
         }
     }
+}
+
+#[tokio::test]
+async fn concurrent_tool_and_followup_can_both_acquire_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = crate::tests::engine(dir.path());
+    let events = Events {
+        sink: state.events.clone(),
+        session: crate::assistant::ID.into(),
+        run: "turn".into(),
+        task: None,
+    };
+    let options = Options {
+        model: crate::Model::fallback("offline"),
+        effort: "low",
+        access: crate::Access::Ask,
+        turn_lock: state.lock_session(&events.session).unwrap(),
+        wake: None,
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tx.send("already-deleted".into()).unwrap();
+    let mut live = Followups {
+        state: &state,
+        events: &events,
+        options: &options,
+        stop: &CancellationToken::new(),
+        inbox: Some(rx),
+    };
+    let guard = state.runs.lock().await;
+    let work = async { drop(state.runs.lock().await) };
+    let mut input = vec![];
+    let mut bounds = vec![];
+    let (((), result), ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        // Queue work and accept on the mutex (in that order) before unlocking.
+        tokio::join!(biased; live.during_tool(work, &mut input, &mut bounds), async { drop(guard) })
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(input.is_empty());
 }
 
 // If the tool finishes first, the main loop immediately answers with the real

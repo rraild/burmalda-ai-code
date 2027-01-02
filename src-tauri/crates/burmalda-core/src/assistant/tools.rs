@@ -71,7 +71,7 @@ pub(crate) fn schemas() -> Vec<Value> {
         ),
         tool(
             "create_chat",
-            "Создать чат. workspace — id существующей папки из list_chats, иначе папка по умолчанию. Доступ по умолчанию ask.",
+            "Создать чат. workspace — id существующей папки из list_chats, иначе папка по умолчанию. Доступ по умолчанию ask. Не повышай доступ выше настроек пользователя.",
             json!({"workspace":s,"title":s,"model":s,"effort":s,"access":{"type":"string","enum":["ask","auto"]}}),
             &[],
         ),
@@ -156,6 +156,11 @@ impl Engine {
         let model = model.unwrap_or(defaults.model);
         let effort = effort.unwrap_or(defaults.effort);
         let access = access.as_deref().unwrap_or("ask");
+        if access == "auto" && defaults.access == crate::Access::Ask {
+            return Err(err(
+                "В настройках выбран режим ask. Создайте чат с доступом ask",
+            ));
+        }
         let locked = title.is_some();
         let title = title.as_deref().unwrap_or("Новый чат").trim();
         if !catalog::valid_id(&model)

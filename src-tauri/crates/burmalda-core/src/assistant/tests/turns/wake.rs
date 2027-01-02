@@ -80,6 +80,34 @@ async fn wake_defers_batches_streams_and_promotes_real_user_messages() {
 }
 
 #[tokio::test]
+async fn wake_pairs_an_old_question_with_current_status_without_copying_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::open(dir.path());
+    let s = c.create().await;
+    c.delegate(&s, "Проверь").await;
+    let (_, reply) = c.request().await;
+    let args = json!({"questions":[{"question":"PRIVATE_QUESTION?","options":[{"label":"да"},{"label":"нет"}]}]});
+    assert!(reply.send(call("question", args)).is_ok());
+    let question = c.event(&s, "question").await;
+    c.e.answer_question(question["requestId"].as_str().unwrap().into(), None)
+        .await
+        .unwrap();
+    let (_, reply) = c.request().await;
+    assert!(reply.send(text("Готово")).is_ok());
+    c.event(&s, "run_finished").await;
+    c.e.wake_assistant().await.unwrap();
+    let (body, update) = c.request().await;
+    let prompt = body["input"][0]["content"][0]["text"].as_str().unwrap();
+    let (_, context) = prompt.split_once("Служебный ход").unwrap();
+    assert!(context.contains("waiting_question"));
+    assert_eq!(context.matches(r#""currentStatus":"done""#).count(), 2);
+    assert!(!body.to_string().contains("PRIVATE_QUESTION"));
+    assert!(update.send(text("Проверка завершена")).is_ok());
+    c.event(ID, "run_finished").await;
+    assert_eq!(c.count("update"), 1);
+}
+
+#[tokio::test]
 async fn two_clients_recover_stale_lease_and_commit_only_once_on_startup() {
     let dir = tempfile::tempdir().unwrap();
     let mut first = Client::open(dir.path());

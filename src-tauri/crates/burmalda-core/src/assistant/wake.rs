@@ -1,15 +1,10 @@
-use super::ID;
 use crate::{
     Engine, Result,
     db::{id, now},
     err,
 };
 use rusqlite::{Connection, TransactionBehavior::Immediate, params};
-use std::{
-    fs::{File, OpenOptions},
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 // A claim can outlive its process. Never steal from a slow, live turn: the
 // per-profile file lock covers user turns, compaction and notification turns,
@@ -60,22 +55,6 @@ impl Batch {
 }
 
 impl Engine {
-    pub(crate) fn lock_assistant(&self, session: &str) -> Result<Option<File>> {
-        if session != ID {
-            return Ok(None);
-        }
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.assistant_lock)?;
-        lock.try_lock().map_err(|_| {
-            err("Ассистент занят в другом окне или CLI. Дождитесь окончания ответа")
-        })?;
-        Ok(Some(lock))
-    }
-
     pub(crate) fn pending_updates(&self) -> Result<bool> {
         Ok(self
             .db

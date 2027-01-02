@@ -1,4 +1,5 @@
 use super::*;
+mod queue;
 mod wake;
 use crate::{llm::types::Step, tests::ModelRequest};
 use std::{sync::Arc, time::Duration};
@@ -192,6 +193,7 @@ async fn tools_validate_targets_page_history_and_preserve_lost_activity() {
     let mut c = Client::open(dir.path());
     for args in [
         json!({"access":"full"}),
+        json!({"access":"auto"}),
         json!({"model":"bad/slug"}),
         json!({"effort":"bad"}),
         json!({"workspace":"missing"}),
@@ -275,6 +277,82 @@ async fn tools_validate_targets_page_history_and_preserve_lost_activity() {
 }
 
 #[tokio::test]
+async fn real_dispatch_can_delegate_while_children_cannot_use_meta_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::open(dir.path());
+    c.user("Поручи проверку").await;
+    let (_, reply) = c.request().await;
+    assert!(
+        reply
+            .send(call("create_chat", json!({"title":"Проверка"})))
+            .is_ok()
+    );
+    let (body, reply) = c.request().await;
+    let result = &body["input"].as_array().unwrap().last().unwrap()["output"];
+    let chat: Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
+    let s = chat["id"].as_str().unwrap();
+    assert!(
+        reply
+            .send(call(
+                "send_to_chat",
+                json!({"sessionId":s,"message":"Проверь проект"})
+            ))
+            .is_ok()
+    );
+    let first = c.request().await;
+    let second = c.request().await;
+    let ((summary, assistant), (body, worker)) = if first.0["prompt_cache_key"] == ID {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(body["prompt_cache_key"], s);
+    assert!(body.to_string().contains("Проверь проект"));
+    assert!(!body.to_string().contains("Поручи проверку"));
+    let receipt: Value = serde_json::from_str(
+        summary["input"].as_array().unwrap().last().unwrap()["output"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(receipt["status"], "sent");
+    assert_eq!(receipt["taskId"], c.e.assistant_tasks().unwrap()[0]["id"]);
+    assert!(assistant.send(text("Бриф отправлен")).is_ok());
+    c.event(ID, "run_finished").await;
+    assert!(
+        worker
+            .send(call(
+                "task",
+                json!({"description":"Проверь","prompt":"Проверка"})
+            ))
+            .is_ok()
+    );
+    let (child, reply) = c.request().await;
+    for tool in schemas() {
+        assert!(
+            child["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] != tool["name"])
+        );
+    }
+    assert!(
+        reply
+            .send(call("create_chat", json!({"title":"Недопустимо"})))
+            .is_ok()
+    );
+    let (child, reply) = c.request().await;
+    assert!(child.to_string().contains("недоступен"));
+    assert!(reply.send(text("Проверено")).is_ok());
+    let (_, reply) = c.request().await;
+    assert!(reply.send(text("Готово")).is_ok());
+    c.event(s, "run_finished").await;
+    assert_eq!(c.e.sessions_list().unwrap().len(), 1);
+    assert_eq!(c.status(), "done");
+}
+
+#[tokio::test]
 async fn pending_and_queue_do_not_report_completion_early() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Client::open(dir.path());
@@ -308,6 +386,15 @@ async fn pending_and_queue_do_not_report_completion_early() {
     assert!(reply.send(call("question",json!({"questions":[{"question":"Что выбрать?","options":[{"label":"да"},{"label":"нет"}]}]}))).is_ok());
     let question = c.event(&s, "question").await;
     assert_eq!(c.status(), "waiting_question");
+    let chat = c.tool("read_chat", json!({"sessionId":s})).await;
+    assert_eq!(chat["pending"]["status"], "waiting_question");
+    assert_eq!(chat["pending"]["text"], "Что выбрать?");
+    assert!(
+        !c.e.assistant_info()
+            .unwrap()
+            .to_string()
+            .contains("Что выбрать?")
+    );
     c.e.sessions_model(s.clone(), "other".into(), "low".into())
         .await
         .unwrap();
