@@ -204,8 +204,8 @@ pub(crate) async fn compact_now(
     let Some(k) = compact::choose_split(input, bounds, limit) else {
         return Ok(CompactOutcome::Skipped);
     };
-    let split = bounds[k].start;
-    let entries = compact::transcript_entries(&input[1..split]);
+    let mut entries = compact::transcript_entries(&input[1..bounds[0].start]);
+    entries.extend(compact::transcript(input, &bounds[..=k]));
     let chunks = compact::chunk_entries(&entries);
     if chunks.is_empty() {
         return Ok(CompactOutcome::Skipped);
