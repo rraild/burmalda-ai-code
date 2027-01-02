@@ -83,11 +83,20 @@ pub async fn run(
     stop: &CancellationToken,
     inbox: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Result<()> {
-    let catalog = state.mcp.catalog();
-    let mut schemas = tools::schemas();
-    schemas.extend_from_slice(&catalog.schemas);
-    let mut developer = developer_prompt(root, default_workspace, options);
-    prompt::append_mcp(&mut developer, &schemas);
+    let (catalog, schemas, developer) = if e.session == crate::assistant::ID {
+        (
+            std::sync::Arc::default(),
+            crate::assistant::schemas(),
+            state.assistant_prompt()?,
+        )
+    } else {
+        let catalog = state.mcp.catalog();
+        let mut schemas = tools::schemas();
+        schemas.extend_from_slice(&catalog.schemas);
+        let mut developer = developer_prompt(root, default_workspace, options);
+        prompt::append_mcp(&mut developer, &schemas);
+        (catalog, schemas, developer)
+    };
     run_loop(
         state,
         e,
@@ -262,6 +271,7 @@ pub(crate) async fn run_loop(
     mut bounds: Vec<compact::Boundary>,
 ) -> Result<String> {
     let child = inbox.is_none();
+    let assistant = !child && e.session == crate::assistant::ID;
     let mut live = super::followups::Followups {
         state,
         events: e,
@@ -361,8 +371,12 @@ pub(crate) async fn run_loop(
                 .as_str()
                 .ok_or_else(|| err("Нет идентификатора вызова"))?;
             let name = call["name"].as_str().unwrap_or_default();
-            let args: Value = serde_json::from_str(call["arguments"].as_str().unwrap_or_default())
-                .unwrap_or_default();
+            let raw = call["arguments"].as_str().unwrap_or_default();
+            let args: Value = if assistant {
+                crate::assistant::arguments(raw)
+            } else {
+                serde_json::from_str(raw).unwrap_or_default()
+            };
             let mut start = json!({"type":"tool_call","callId":id,"name":name,"args":args});
             if let Some(reference) = catalog.reference(name) {
                 start["mcp"] = reference;
@@ -418,8 +432,10 @@ pub(crate) async fn run_loop(
                     tools::Output::fail("Аргументы должны быть объектом JSON")
                 } else if crate::mcp::is_tool(name) && !state.mcp.available(catalog, name) {
                     tools::Output::fail(format!("MCP-инструмент {name} больше недоступен"))
-                } else if child && !schemas.iter().any(|schema| schema["name"] == name) {
-                    tools::Output::fail("Инструмент недоступен дочернему агенту")
+                } else if !schemas.iter().any(|schema| schema["name"] == name) {
+                    tools::Output::fail("Инструмент недоступен этому агенту")
+                } else if assistant && name != "question" {
+                    Box::pin(state.assistant_tool(name, &args)).await
                 } else if name == "task" {
                     super::task::run(
                         state,

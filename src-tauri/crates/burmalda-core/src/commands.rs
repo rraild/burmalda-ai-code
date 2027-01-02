@@ -194,9 +194,11 @@ impl Engine {
         if let Some(reference) = catalog.reference(name) {
             payload["mcp"] = reference;
         }
+        self.waiting(e, Some(("waiting_approval", name))).await;
         e.emit("approval", payload);
         let result = tokio::select! { biased; _=stop.cancelled()=>Decision::Deny, answer=rx=>answer.unwrap_or(Decision::Deny) };
         self.approvals.lock().await.remove(&request);
+        self.waiting(e, None).await;
         match result {
             Decision::Allow => true,
             Decision::Deny => false,
@@ -230,6 +232,14 @@ impl Engine {
                 tx,
             },
         );
+        self.waiting(
+            e,
+            Some((
+                "waiting_question",
+                questions[0]["question"].as_str().unwrap_or("Вопрос"),
+            )),
+        )
+        .await;
         e.emit(
             "question",
             json!({"requestId": request, "questions": questions}),
@@ -240,6 +250,7 @@ impl Engine {
             answer = rx => answer.ok().flatten(),
         };
         self.questions.lock().await.remove(&request);
+        self.waiting(e, None).await;
         match result {
             Some(output) => crate::tools::Output {
                 output,
@@ -366,9 +377,7 @@ impl Engine {
         self.browsers.close(&session_id).await;
         self.browsers.cleanup(&session_id);
         let files = self.db.files_for_session(&session_id)?;
-        self.db
-            .conn()?
-            .execute("DELETE FROM sessions WHERE id=?", [&session_id])?;
+        self.delete_chat(&session_id)?;
         for file in files {
             self.attachments.remove_file(&file);
         }
@@ -404,6 +413,9 @@ impl Engine {
     }
 
     pub fn commands_list(&self, session_id: String) -> Result<Vec<crate::agent::slash::Command>> {
+        if session_id == crate::assistant::ID {
+            return Ok(Vec::new());
+        }
         let (root, _) = self.db.root(&session_id)?;
         Ok(crate::agent::slash::Command::load(&root))
     }
@@ -414,6 +426,7 @@ impl Engine {
         name: String,
         arguments: String,
     ) -> Result<String> {
+        crate::assistant::target(&session_id)?;
         let (root, _) = self.db.root(&session_id)?;
         crate::agent::slash::expand_command(&root, &name, &arguments)
     }
@@ -422,6 +435,9 @@ impl Engine {
 // the async runtime because a large workspace can take a while to list.
 impl Engine {
     pub async fn workspace_files(&self, session_id: String) -> Result<Vec<String>> {
+        if session_id == crate::assistant::ID {
+            return Ok(Vec::new());
+        }
         let (root, _) = self.db.root(&session_id)?;
         tokio::task::spawn_blocking(move || crate::agent::mentions::workspace_files(&root))
             .await
@@ -444,7 +460,8 @@ impl Engine {
     }
 }
 pub(crate) struct ActiveRun {
-    session: String,
+    pub(crate) session: String,
+    pub(crate) waiting: Option<Value>,
     pub(crate) token: CancellationToken,
     model: String,
     inbox: Option<tokio::sync::mpsc::UnboundedSender<String>>,
@@ -546,6 +563,7 @@ fn register(state: &Engine, runs: &mut Runs, turn: Launch) -> Started {
         run_id.clone(),
         ActiveRun {
             session: session_id.clone(),
+            waiting: None,
             token: token.clone(),
             model: model.clone(),
             inbox: Some(tx),
@@ -585,6 +603,7 @@ fn launch(state: Arc<Engine>, started: Started) {
         input,
         bounds,
     } = started;
+    state.task_status(&e.session, "running");
     e.emit(
         "run_started",
         json!({"runId": run_id, "messageId": message_id, "model": model}),
@@ -637,6 +656,16 @@ fn launch(state: Arc<Engine>, started: Started) {
         } else {
             None
         };
+        if next.is_none() {
+            state.task_status(
+                &e.session,
+                match &result {
+                    Ok(()) => "done",
+                    Err(crate::Error::Cancelled) => "cancelled",
+                    Err(_) => "error",
+                },
+            );
+        }
         drop(runs);
         e.emit("run_finished", payload);
         if let Some((session, model)) = title_job {
@@ -720,6 +749,20 @@ impl Engine {
         model: String,
         attachments: Option<Vec<String>>,
     ) -> Result<Value> {
+        self.send_message_inner(session_id, message_id, text, model, attachments, false)
+            .await
+    }
+
+    pub(crate) async fn send_message_inner(
+        self: &Arc<Self>,
+        session_id: String,
+        message_id: String,
+        text: String,
+        model: String,
+        attachments: Option<Vec<String>>,
+        delegated: bool,
+    ) -> Result<Value> {
+        use crate::assistant::{Delegation, ID};
         let ids = attachments.unwrap_or_default();
         if !catalog::valid_id(&model) || (text.trim().is_empty() && ids.is_empty()) {
             return Err(err(
@@ -729,21 +772,62 @@ impl Engine {
         let (root, _) = self.db.root(&session_id)?;
         // Mentioned files are read once when the message is sent and stored as
         // `file` parts, so queued messages keep the same snapshot of their context.
-        let mentioned = crate::agent::mentions::file_parts(&root, &text);
+        let mentioned = if session_id == ID || delegated {
+            Vec::new()
+        } else {
+            crate::agent::mentions::file_parts(&root, &text)
+        };
         let mut runs = self.runs.lock().await;
-        let active = runs.values().find(|r| r.session == session_id);
+        let active_run = runs.iter().find(|(_, r)| r.session == session_id);
+        let active = active_run.map(|(_, r)| r);
         let busy = active.is_some() || !self.db.queued(&session_id)?.is_empty();
         let files = self.take_pending(&session_id, &ids).await?;
         let mut parts = user_parts(&text, &files);
         parts.extend(mentioned);
-        if busy {
-            if let Err(e) =
-                self.db
-                    .append_message(&message_id, &session_id, "user", &parts, &model, "queued")
-            {
-                self.restore_pending(&session_id, files).await;
-                return Err(e);
+        let store = |delivery: &str| {
+            let waiting = active.and_then(|r| r.waiting.as_ref());
+            let status =
+                waiting
+                    .and_then(|w| w["status"].as_str())
+                    .unwrap_or(if busy && active.is_none() {
+                        "queued"
+                    } else {
+                        "running"
+                    });
+            let reason = match status {
+                "waiting_question" => Some("Вопрос"),
+                "waiting_approval" => Some("Подтверждение"),
+                _ => None,
+            };
+            let task = self.db.store_message(
+                &message_id,
+                &session_id,
+                "user",
+                &parts,
+                &model,
+                delivery,
+                delegated.then_some(Delegation {
+                    brief: &text,
+                    status,
+                    reason,
+                }),
+            )?;
+            let mut receipt = json!({"messageId":message_id,"status":delivery});
+            if let Some(task) = task {
+                receipt["taskId"] = json!(task);
+                receipt["runId"] = json!(active_run.map(|(id, _)| id));
+                self.assistant_changed();
             }
+            Ok::<_, crate::Error>(receipt)
+        };
+        if busy {
+            let mut receipt = match store("queued") {
+                Ok(receipt) => receipt,
+                Err(e) => {
+                    self.restore_pending(&session_id, files).await;
+                    return Err(e);
+                }
+            };
             // SQLite owns the message until the running agent accepts it. If the
             // worker has exited, normal end-of-run promotion still handles it.
             if let Some(run) = active
@@ -752,9 +836,9 @@ impl Engine {
                 && let Some(tx) = &run.inbox
                 && tx.send(message_id.clone()).is_ok()
             {
-                return Ok(json!({"messageId":message_id, "status":"forwarded"}));
+                receipt["status"] = json!("forwarded");
             }
-            return Ok(json!({"messageId": message_id, "status": "queued"}));
+            return Ok(receipt);
         }
         let (root, default_workspace, options, mut input, mut bounds) =
             match prepare(self, &session_id, &model).await {
@@ -768,13 +852,13 @@ impl Engine {
         input.push(types::user_input(&parts, |id| {
             self.attachments.read_data_url(id).ok()
         }));
-        if let Err(e) =
-            self.db
-                .append_message(&message_id, &session_id, "user", &parts, &model, "sent")
-        {
-            self.restore_pending(&session_id, files).await;
-            return Err(e);
-        }
+        let mut receipt = match store("sent") {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                self.restore_pending(&session_id, files).await;
+                return Err(e);
+            }
+        };
         let seq = self.db.message_seq(&message_id)?;
         bounds.push(crate::agent::compact::Boundary {
             start,
@@ -798,7 +882,8 @@ impl Engine {
         let run_id = started.run_id.clone();
         drop(runs);
         launch(self.clone(), started);
-        Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+        receipt["runId"] = json!(run_id);
+        Ok(receipt)
     }
 }
 
@@ -822,6 +907,7 @@ impl Engine {
             run_id.clone(),
             ActiveRun {
                 session: session_id.clone(),
+                waiting: None,
                 token: token.clone(),
                 model,
                 inbox: None,
@@ -834,7 +920,11 @@ impl Engine {
             run: run_id.clone(),
             task: None,
         };
-        let developer = crate::agent::runner::developer_prompt(&root, default_workspace, &options);
+        let developer = if session_id == crate::assistant::ID {
+            self.assistant_prompt()?
+        } else {
+            crate::agent::runner::developer_prompt(&root, default_workspace, &options)
+        };
         input.insert(0, types::message("developer", &developer));
         for bound in &mut bounds {
             bound.start += 1;
@@ -937,6 +1027,9 @@ impl Engine {
         }
         for file in files {
             self.attachments.remove_file(&file);
+        }
+        if !_runs.values().any(|r| r.session == session_id) {
+            self.task_status(&session_id, "cancelled");
         }
         Ok(())
     }
