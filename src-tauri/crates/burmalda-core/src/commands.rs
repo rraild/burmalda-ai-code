@@ -153,8 +153,11 @@ impl Engine {
         }
         self.db.conn()?.execute(
             "UPDATE sessions SET model=?,effort=? WHERE id=?",
-            [model, effort, session_id],
+            [&model, &effort, &session_id],
         )?;
+        if session_id == crate::assistant::ID {
+            self.assistant_changed();
+        }
         Ok(())
     }
 }
@@ -191,9 +194,11 @@ impl Engine {
         if let Some(reference) = catalog.reference(name) {
             payload["mcp"] = reference;
         }
+        self.waiting(e, Some(("waiting_approval", name))).await;
         e.emit("approval", payload);
         let result = tokio::select! { biased; _=stop.cancelled()=>Decision::Deny, answer=rx=>answer.unwrap_or(Decision::Deny) };
         self.approvals.lock().await.remove(&request);
+        self.waiting(e, None).await;
         match result {
             Decision::Allow => true,
             Decision::Deny => false,
@@ -227,6 +232,14 @@ impl Engine {
                 tx,
             },
         );
+        self.waiting(
+            e,
+            Some((
+                "waiting_question",
+                questions[0]["question"].as_str().unwrap_or("Вопрос"),
+            )),
+        )
+        .await;
         e.emit(
             "question",
             json!({"requestId": request, "questions": questions}),
@@ -237,6 +250,7 @@ impl Engine {
             answer = rx => answer.ok().flatten(),
         };
         self.questions.lock().await.remove(&request);
+        self.waiting(e, None).await;
         match result {
             Some(output) => crate::tools::Output {
                 output,
@@ -288,10 +302,16 @@ impl Engine {
     }
 
     pub async fn sessions_access(&self, session_id: String, access: Access) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой доступа"));
         }
+        let _lock = self.lock_session(&session_id)?;
+        if access==Access::Full && self.db.conn()?.prepare("SELECT 1 FROM messages WHERE session_id=? AND status='queued' AND assistant_task_id IS NOT NULL")?.exists([&session_id])? {
+            return Err(err("Перед включением полного доступа отправьте или удалите бриф ассистента из очереди"));
+        }
+
         if self.db.conn()?.execute(
             "UPDATE sessions SET access=? WHERE id=?",
             [access.as_str(), &session_id],
@@ -308,6 +328,7 @@ impl Engine {
         session_id: String,
         workspace_id: Option<String>,
     ) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Остановите генерацию перед сменой папки"));
@@ -316,6 +337,7 @@ impl Engine {
             Some(id) => id,
             None => self.db.default_workspace_id()?,
         };
+        let _lock = self.lock_session(&session_id)?;
         if self.db.conn()?.execute(
             "UPDATE sessions SET workspace_id=? WHERE id=?",
             rusqlite::params![workspace_id, session_id],
@@ -328,6 +350,7 @@ impl Engine {
     }
 
     pub fn sessions_rename(&self, session_id: String, title: String) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         if title.trim().is_empty() {
             return Err(err("Введите название чата"));
         }
@@ -352,16 +375,16 @@ impl Engine {
     }
 
     pub async fn sessions_delete(&self, session_id: String) -> Result<()> {
+        crate::assistant::target(&session_id)?;
         let runs = self.runs.lock().await;
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Сначала остановите генерацию"));
         }
+        let _lock = self.lock_session(&session_id)?;
         self.browsers.close(&session_id).await;
         self.browsers.cleanup(&session_id);
         let files = self.db.files_for_session(&session_id)?;
-        self.db
-            .conn()?
-            .execute("DELETE FROM sessions WHERE id=?", [&session_id])?;
+        self.delete_chat(&session_id)?;
         for file in files {
             self.attachments.remove_file(&file);
         }
@@ -397,6 +420,9 @@ impl Engine {
     }
 
     pub fn commands_list(&self, session_id: String) -> Result<Vec<crate::agent::slash::Command>> {
+        if session_id == crate::assistant::ID {
+            return Ok(Vec::new());
+        }
         let (root, _) = self.db.root(&session_id)?;
         Ok(crate::agent::slash::Command::load(&root))
     }
@@ -407,6 +433,7 @@ impl Engine {
         name: String,
         arguments: String,
     ) -> Result<String> {
+        crate::assistant::target(&session_id)?;
         let (root, _) = self.db.root(&session_id)?;
         crate::agent::slash::expand_command(&root, &name, &arguments)
     }
@@ -415,6 +442,9 @@ impl Engine {
 // the async runtime because a large workspace can take a while to list.
 impl Engine {
     pub async fn workspace_files(&self, session_id: String) -> Result<Vec<String>> {
+        if session_id == crate::assistant::ID {
+            return Ok(Vec::new());
+        }
         let (root, _) = self.db.root(&session_id)?;
         tokio::task::spawn_blocking(move || crate::agent::mentions::workspace_files(&root))
             .await
@@ -437,12 +467,41 @@ impl Engine {
     }
 }
 pub(crate) struct ActiveRun {
-    session: String,
+    pub(crate) session: String,
+    pub(crate) waiting: Option<Value>,
     pub(crate) token: CancellationToken,
     model: String,
     inbox: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 pub(crate) type Runs = std::collections::HashMap<String, ActiveRun>;
+// Runs and their inboxes are process-local. Keep the same OS lock through
+// queue promotion, so another client cannot start the same chat, complete our
+// delegation, or change access underneath an in-flight message. Never remove
+// a lock file: replacing it would let two processes lock different inodes.
+impl Engine {
+    pub(crate) fn lock_session(&self, session: &str) -> Result<Arc<std::fs::File>> {
+        use sha2::{Digest, Sha256};
+        let name = format!("{:x}.lock", Sha256::digest(session.as_bytes()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.turn_locks.join(name))?;
+        file.try_lock()
+            .map_err(|_| err("Чат занят в другом окне или CLI. Дождитесь окончания ответа"))?;
+        Ok(Arc::new(file))
+    }
+
+    fn lock_if_idle(&self, runs: &Runs, session: &str) -> Result<Option<Arc<std::fs::File>>> {
+        if runs.values().any(|run| run.session == session) {
+            Ok(None)
+        } else {
+            self.lock_session(session).map(Some)
+        }
+    }
+}
+
 type RunOptions = crate::agent::runner::Options;
 type Bounds = Vec<crate::agent::compact::Boundary>;
 
@@ -452,6 +511,7 @@ async fn prepare(
     state: &Engine,
     session_id: &str,
     model: &str,
+    guard: Option<Arc<std::fs::File>>,
 ) -> Result<(std::path::PathBuf, bool, RunOptions, Vec<Value>, Bounds)> {
     let info = state
         .catalog
@@ -461,6 +521,10 @@ async fn prepare(
         .find(|m| m.id == model)
         .cloned()
         .unwrap_or_else(|| catalog::Model::fallback(model));
+    let turn_lock = match guard {
+        Some(lock) => lock,
+        None => state.lock_session(session_id)?,
+    };
     let (root, default_workspace) = state.db.root(session_id)?;
     let (effort, access): (String, String) = state.db.conn()?.query_row(
         "SELECT effort,access FROM sessions WHERE id=?",
@@ -468,6 +532,8 @@ async fn prepare(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let options = RunOptions {
+        turn_lock,
+        wake: None,
         effort: info.effort(&effort),
         access: Access::from_db(&access),
         model: info,
@@ -539,9 +605,10 @@ fn register(state: &Engine, runs: &mut Runs, turn: Launch) -> Started {
         run_id.clone(),
         ActiveRun {
             session: session_id.clone(),
+            waiting: None,
             token: token.clone(),
             model: model.clone(),
-            inbox: Some(tx),
+            inbox: options.wake.is_none().then_some(tx),
         },
     );
     Started {
@@ -580,7 +647,7 @@ fn launch(state: Arc<Engine>, started: Started) {
     } = started;
     e.emit(
         "run_started",
-        json!({"runId": run_id, "messageId": message_id, "model": model}),
+        json!({"runId": run_id, "messageId": options.wake.is_none().then_some(message_id), "model": model}),
     );
     tokio::spawn(async move {
         let result = crate::agent::runner::run(
@@ -606,7 +673,9 @@ fn launch(state: Arc<Engine>, started: Started) {
             }
             Err(err) => json!({"runId": run_id, "status": "error", "error": err.to_string()}),
         };
-        if let Err(reason) = result.as_ref() {
+        if let Err(reason) = result.as_ref()
+            && options.wake.is_none()
+        {
             let _ = state.db.append(
                 &e.session,
                 "assistant",
@@ -622,14 +691,32 @@ fn launch(state: Arc<Engine>, started: Started) {
         // error leaves the queue untouched for manual send, edit or delete.
         let mut runs = state.runs.lock().await;
         runs.remove(&run_id);
-        let next = if result.is_ok() && !state.stop.is_cancelled() {
-            promote_next(&state, &e.session, &mut runs)
+        let proactive = options.wake.is_some();
+        if let Some(batch) = &options.wake {
+            if result.is_err() {
+                let _ = batch.release(&state, matches!(result, Err(crate::Error::Cancelled)));
+            }
+            state.assistant_changed();
+        }
+        // Finish the current owner's task before the next message is accepted.
+        // Unrelated queue entries must neither hold nor complete a delegation.
+        state.task_status(
+            &e.session,
+            match &result {
+                Ok(()) => "done",
+                Err(crate::Error::Cancelled) => "cancelled",
+                Err(_) => "error",
+            },
+        );
+        let next = if (result.is_ok() || proactive) && !state.stop.is_cancelled() {
+            promote_next(&state, &e.session, &mut runs, options.turn_lock.clone())
                 .await
                 .ok()
                 .flatten()
         } else {
             None
         };
+        drop(options.turn_lock);
         drop(runs);
         e.emit("run_finished", payload);
         if let Some((session, model)) = title_job {
@@ -651,6 +738,7 @@ async fn promote_next(
     state: &Engine,
     session_id: &str,
     runs: &mut Runs,
+    turn_lock: Arc<std::fs::File>,
 ) -> Result<Option<Started>> {
     let queued = state.db.queued(session_id)?;
     let Some(item) = queued.into_iter().next() else {
@@ -661,8 +749,8 @@ async fn promote_next(
         .filter(|m| catalog::valid_id(m))
         .ok_or_else(|| err("Модель сообщения недоступна"))?;
     let (root, default_workspace, options, mut input, mut bounds) =
-        prepare(state, session_id, &model).await?;
-    if !state.db.mark_sent(session_id, &item.id)? {
+        prepare(state, session_id, &model, Some(turn_lock)).await?;
+    if !state.deliver_queued(session_id, &item.id, None)? {
         return Ok(None);
     }
     let seq = state.db.message_seq(&item.id)?;
@@ -713,6 +801,20 @@ impl Engine {
         model: String,
         attachments: Option<Vec<String>>,
     ) -> Result<Value> {
+        self.send_message_inner(session_id, message_id, text, model, attachments, false)
+            .await
+    }
+
+    pub(crate) async fn send_message_inner(
+        self: &Arc<Self>,
+        session_id: String,
+        message_id: String,
+        text: String,
+        model: String,
+        attachments: Option<Vec<String>>,
+        delegated: bool,
+    ) -> Result<Value> {
+        use crate::assistant::{Delegation, ID};
         let ids = attachments.unwrap_or_default();
         if !catalog::valid_id(&model) || (text.trim().is_empty() && ids.is_empty()) {
             return Err(err(
@@ -722,21 +824,53 @@ impl Engine {
         let (root, _) = self.db.root(&session_id)?;
         // Mentioned files are read once when the message is sent and stored as
         // `file` parts, so queued messages keep the same snapshot of their context.
-        let mentioned = crate::agent::mentions::file_parts(&root, &text);
+        let mentioned = if session_id == ID || delegated {
+            Vec::new()
+        } else {
+            crate::agent::mentions::file_parts(&root, &text)
+        };
         let mut runs = self.runs.lock().await;
-        let active = runs.values().find(|r| r.session == session_id);
+        let active_run = runs.iter().find(|(_, r)| r.session == session_id);
+        let active = active_run.map(|(_, r)| r);
+        let lock = self.lock_if_idle(&runs, &session_id)?;
         let busy = active.is_some() || !self.db.queued(&session_id)?.is_empty();
         let files = self.take_pending(&session_id, &ids).await?;
         let mut parts = user_parts(&text, &files);
         parts.extend(mentioned);
-        if busy {
-            if let Err(e) =
-                self.db
-                    .append_message(&message_id, &session_id, "user", &parts, &model, "queued")
-            {
-                self.restore_pending(&session_id, files).await;
-                return Err(e);
+        let store = |delivery: &str| {
+            let task = self.db.store_message(
+                &message_id,
+                &session_id,
+                "user",
+                &parts,
+                &model,
+                delivery,
+                |db| {
+                    delegated
+                        .then_some(Delegation {
+                            brief: &text,
+                            queued: delivery == "queued",
+                        })
+                        .map(|brief| brief.store(db, &session_id, &message_id))
+                        .transpose()
+                },
+            )?;
+            let mut receipt = json!({"messageId":message_id,"status":delivery});
+            if let Some(task) = task {
+                receipt["taskId"] = json!(task);
+                receipt["runId"] = json!(active_run.map(|(id, _)| id));
+                self.assistant_changed();
             }
+            Ok::<_, crate::Error>(receipt)
+        };
+        if busy {
+            let mut receipt = match store("queued") {
+                Ok(receipt) => receipt,
+                Err(e) => {
+                    self.restore_pending(&session_id, files).await;
+                    return Err(e);
+                }
+            };
             // SQLite owns the message until the running agent accepts it. If the
             // worker has exited, normal end-of-run promotion still handles it.
             if let Some(run) = active
@@ -745,12 +879,12 @@ impl Engine {
                 && let Some(tx) = &run.inbox
                 && tx.send(message_id.clone()).is_ok()
             {
-                return Ok(json!({"messageId":message_id, "status":"forwarded"}));
+                receipt["status"] = json!("forwarded");
             }
-            return Ok(json!({"messageId": message_id, "status": "queued"}));
+            return Ok(receipt);
         }
         let (root, default_workspace, options, mut input, mut bounds) =
-            match prepare(self, &session_id, &model).await {
+            match prepare(self, &session_id, &model, lock).await {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     self.restore_pending(&session_id, files).await;
@@ -761,13 +895,13 @@ impl Engine {
         input.push(types::user_input(&parts, |id| {
             self.attachments.read_data_url(id).ok()
         }));
-        if let Err(e) =
-            self.db
-                .append_message(&message_id, &session_id, "user", &parts, &model, "sent")
-        {
-            self.restore_pending(&session_id, files).await;
-            return Err(e);
-        }
+        let mut receipt = match store("sent") {
+            Ok(receipt) => receipt,
+            Err(e) => {
+                self.restore_pending(&session_id, files).await;
+                return Err(e);
+            }
+        };
         let seq = self.db.message_seq(&message_id)?;
         bounds.push(crate::agent::compact::Boundary {
             start,
@@ -791,7 +925,49 @@ impl Engine {
         let run_id = started.run_id.clone();
         drop(runs);
         launch(self.clone(), started);
-        Ok(json!({"messageId": message_id, "status": "sent", "runId": run_id}))
+        receipt["runId"] = json!(run_id);
+        Ok(receipt)
+    }
+}
+
+impl Engine {
+    pub(crate) async fn wake_assistant(self: &Arc<Self>) -> Result<()> {
+        use crate::assistant::ID;
+        let mut runs = self.runs.lock().await;
+        if self.stop.is_cancelled()
+            || runs.values().any(|r| r.session == ID)
+            || !self.db.queued(ID)?.is_empty()
+        {
+            return Ok(());
+        }
+        let model = self.assistant_session()?["model"]
+            .as_str()
+            .filter(|m| catalog::valid_id(m))
+            .ok_or_else(|| err("Модель ассистента недоступна"))?
+            .to_owned();
+        let (root, default_workspace, mut options, input, bounds) =
+            prepare(self, ID, &model, None).await?;
+        let Some(batch) = self.claim_updates()? else {
+            return Ok(());
+        };
+        options.wake = Some(batch);
+        let started = register(
+            self,
+            &mut runs,
+            Launch {
+                session_id: ID.into(),
+                message_id: String::new(),
+                model,
+                root,
+                default_workspace,
+                options,
+                input,
+                bounds,
+            },
+        );
+        drop(runs);
+        launch(self.clone(), started);
+        Ok(())
     }
 }
 
@@ -808,13 +984,19 @@ impl Engine {
             return Err(err("Дождитесь окончания ответа или остановите генерацию"));
         }
         let (root, default_workspace, options, mut input, mut bounds) =
-            prepare(self, &session_id, &model).await?;
+            prepare(self, &session_id, &model, None).await?;
+        let developer = if session_id == crate::assistant::ID {
+            self.assistant_prompt()?
+        } else {
+            crate::agent::runner::developer_prompt(&root, default_workspace, &options)
+        };
         let run_id = db::id();
         let token = CancellationToken::new();
         runs.insert(
             run_id.clone(),
             ActiveRun {
                 session: session_id.clone(),
+                waiting: None,
                 token: token.clone(),
                 model,
                 inbox: None,
@@ -827,7 +1009,6 @@ impl Engine {
             run: run_id.clone(),
             task: None,
         };
-        let developer = crate::agent::runner::developer_prompt(&root, default_workspace, &options);
         input.insert(0, types::message("developer", &developer));
         for bound in &mut bounds {
             bound.start += 1;
@@ -887,6 +1068,7 @@ impl Engine {
         if runs.values().any(|run| run.session == session_id) {
             return Err(err("Дождитесь окончания текущего ответа"));
         }
+        let lock = self.lock_session(&session_id)?;
         let queued = self.db.queued(&session_id)?;
         let Some(item) = queued.into_iter().find(|q| q.id == message_id) else {
             return Err(err("Сообщение уже отправлено или удалено"));
@@ -896,8 +1078,8 @@ impl Engine {
             .filter(|m| catalog::valid_id(m))
             .ok_or_else(|| err("Модель сообщения недоступна"))?;
         let (root, default_workspace, options, mut input, mut bounds) =
-            prepare(self, &session_id, &model).await?;
-        if !self.db.mark_sent(&session_id, &message_id)? {
+            prepare(self, &session_id, &model, Some(lock)).await?;
+        if !self.deliver_queued(&session_id, &message_id, None)? {
             return Err(err("Сообщение уже отправлено или удалено"));
         }
         let seq = self.db.message_seq(&message_id)?;
@@ -923,13 +1105,18 @@ impl Engine {
     }
 
     pub async fn queue_delete(&self, session_id: String, message_id: String) -> Result<()> {
-        let _runs = self.runs.lock().await;
+        let runs = self.runs.lock().await;
+        let _lock = self.lock_if_idle(&runs, &session_id)?;
         let files = self.db.files_for_message(&message_id)?;
+        let delegated = self.has_active_task(&session_id)?;
         if !self.db.delete_queued(&session_id, &message_id)? {
             return Err(err("Сообщение уже отправлено или удалено"));
         }
         for file in files {
             self.attachments.remove_file(&file);
+        }
+        if delegated {
+            self.assistant_changed();
         }
         Ok(())
     }
@@ -940,12 +1127,16 @@ impl Engine {
         message_id: String,
         text: String,
     ) -> Result<()> {
-        let _runs = self.runs.lock().await;
+        let runs = self.runs.lock().await;
+        let _lock = self.lock_if_idle(&runs, &session_id)?;
         if text.trim().is_empty() {
             return Err(err("Введите сообщение"));
         }
         if !self.db.edit_queued(&session_id, &message_id, text.trim())? {
             return Err(err("Сообщение уже отправлено или удалено"));
+        }
+        if self.has_active_task(&session_id)? {
+            self.assistant_changed();
         }
         Ok(())
     }

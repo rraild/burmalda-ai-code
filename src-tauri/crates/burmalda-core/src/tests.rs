@@ -63,7 +63,7 @@ async fn lifecycle_is_explicit_and_shutdown_joins_workers() {
         .iter()
         .map(|task| task.abort_handle())
         .collect();
-    assert_eq!(handles.len(), 2);
+    assert_eq!(handles.len(), 3);
     let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .unwrap()
