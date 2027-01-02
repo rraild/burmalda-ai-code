@@ -1,4 +1,5 @@
 use super::*;
+mod compact;
 use crate::llm::types::Step;
 use serde_json::json;
 

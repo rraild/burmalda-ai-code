@@ -703,6 +703,40 @@ impl Db {
             )
             .optional()?)
     }
+    // Rebuild quotes from the original messages, even after an old-format
+    // compaction. Replay items have already lost attachment names and expanded
+    // @files, so read just the relevant fields, never snapshots or image data.
+    pub(crate) fn compaction_requests(&self, session: &str, upto: i64) -> Result<Vec<String>> {
+        let db = self.conn()?;
+        let mut q = db.prepare(
+            "SELECT m.seq, CASE p.type
+               WHEN 'text' THEN json_extract(p.data,'$.text')
+               WHEN 'image' THEN '[Вложение: ' || coalesce(json_extract(p.data,'$.name'),'изображение') || ']'
+               WHEN 'file' THEN '@' || json_extract(p.data,'$.path') END
+             FROM messages m JOIN parts p ON p.message_id=m.id
+             WHERE m.session_id=? AND m.seq<=? AND m.role='user' AND m.status!='queued'
+               AND p.type IN ('text','image','file') ORDER BY m.seq,p.seq",
+        )?;
+        let mut rows = q.query(params![session, upto])?;
+        let mut requests: Vec<String> = Vec::new();
+        let mut last = None;
+        while let Some(row) = rows.next()? {
+            let seq = row.get::<_, i64>(0)?;
+            let Some(part) = row.get::<_, Option<String>>(1)? else {
+                continue;
+            };
+            if last == Some(seq)
+                && let Some(text) = requests.last_mut()
+            {
+                text.push('\n');
+                text.push_str(&part);
+            } else {
+                requests.push(part);
+                last = Some(seq);
+            }
+        }
+        Ok(requests)
+    }
     pub fn compacted(&self, session: &str) -> bool {
         self.compaction(session).ok().flatten().is_some()
     }
@@ -1367,6 +1401,10 @@ mod tests {
         assert_eq!(db.files_for_session(&s).unwrap().len(), 1);
         let input = db.input(&s, &store).unwrap();
         assert_eq!(input[0]["content"][0]["type"], "input_image");
+        assert_eq!(
+            db.compaction_requests(&s, 0).unwrap(),
+            ["[Вложение: photo.png]"]
+        );
         assert!(
             input[0]["content"][0]["image_url"]
                 .as_str()
@@ -1478,6 +1516,31 @@ mod tests {
             "visible transcript is not hidden by compaction"
         );
     }
+    #[test]
+    fn quotes_are_original_sent_user_parts_through_the_exact_cut() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let (w, _) = db.ensure_default_workspace(&d.path().join("def")).unwrap();
+        let s = db.create(Some(&w)).unwrap();
+        let parts = [
+            json!({"type":"text","text":"  1. Проверь @a.rs\r\n"}),
+            json!({"type":"file","path":"a.rs","content":"not a request"}),
+        ];
+        db.append_message("q", &s, "user", &parts, "offline", "queued")
+            .unwrap();
+        db.append_message("u", &s, "user", &parts, "offline", "sent")
+            .unwrap();
+        db.append_message("a", &s, "assistant", &parts[..1], "offline", "sent")
+            .unwrap();
+        db.append_message("tail", &s, "user", &parts[..1], "offline", "sent")
+            .unwrap();
+        let expected = ["  1. Проверь @a.rs\r\n\n@a.rs"];
+        assert_eq!(db.compaction_requests(&s, 2).unwrap(), expected);
+        db.save_compaction(&s, "старая сводка", 1, 10, 10_000)
+            .unwrap();
+        assert_eq!(db.compaction_requests(&s, 2).unwrap(), expected);
+    }
+
     #[test]
     fn search_matches_titles_and_cyrillic_text_and_sorts_by_recency() {
         let d = tempfile::tempdir().unwrap();

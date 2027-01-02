@@ -201,62 +201,92 @@ pub(crate) async fn compact_now(
     child: bool,
     compacted: &mut bool,
 ) -> Result<CompactOutcome> {
-    let Some(k) = compact::choose_split(input, bounds, limit) else {
+    let Some(mut k) = compact::choose_split(input, bounds, limit) else {
         return Ok(CompactOutcome::Skipped);
     };
-    let split = bounds[k].start;
-    let entries = compact::transcript_entries(&input[1..split]);
-    let chunks = compact::chunk_entries(&entries);
-    if chunks.is_empty() {
-        return Ok(CompactOutcome::Skipped);
-    }
+    let before = compact::estimate_tokens(input);
     if !child {
-        context_event(
-            e,
-            compact::estimate_tokens(input),
-            limit,
-            true,
-            *compacted,
-            None,
-        );
+        context_event(e, before, limit, true, *compacted, None);
     }
-    let silent = e.silent();
-    let summary = compact::summarize(chunks, |text| {
-        summarize_once(state, &silent, options, stop, text)
-    })
+    let result = async {
+        let (previous, prior) = compact::requests::previous(input, bounds[0].start);
+        let system = compact::estimate_tokens(&input[..1]);
+        let wrapper = compact::estimate_tokens(&[types::summary_message("")]);
+        let (plan, upto, fixed, users) = loop {
+            let split = bounds[k].start;
+            let upto = if child {
+                None
+            } else {
+                Some(
+                    bounds[k - 1]
+                        .seq
+                        .ok_or_else(|| err("Нет номера сообщения для сжатия"))?,
+                )
+            };
+            let users = match upto {
+                Some(seq) => state.db.compaction_requests(&e.session, seq)?,
+                None => compact::requests::child_requests(&input[bounds[0].start..split], prior),
+            };
+            let fixed = system + compact::estimate_tokens(&input[split..]);
+            let protect_latest = !bounds[k..].iter().any(|b| b.user);
+            match compact::Handoff::new(limit, fixed + wrapper, &users, protect_latest) {
+                Ok(plan) => break (plan, upto, fixed, users),
+                // A large active prompt can need more than its usual share.
+                // Retry once, keeping only the last complete step verbatim.
+                Err(_) if k + 1 < bounds.len() => k = bounds.len() - 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let entries = compact::transcript(input, &bounds[..=k], &users);
+        let silent = e.silent();
+        let summary = plan
+            .summarize(&entries, previous, |text| {
+                summarize_once(state, &silent, options, stop, text)
+            })
+            .await?;
+        let tokens = fixed + compact::estimate_tokens(&[types::summary_message(&summary)]);
+        if stop.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // One transaction publishes the final result and its count. No partial
+        // map, failed save or cancelled merge may change the live replay.
+        if let Some(seq) = upto {
+            state
+                .db
+                .save_compaction(&e.session, &summary, seq, tokens, limit)?;
+        }
+        compact::apply(input, bounds, k, &summary);
+        Ok(tokens)
+    }
     .await;
-    let summary = match summary {
-        Ok(summary) => summary,
-        Err(Error::Cancelled) => return Err(Error::Cancelled),
+    match result {
+        Ok(tokens) => {
+            *compacted = true;
+            if !child {
+                context_event(e, tokens, limit, false, true, None);
+            }
+            Ok(CompactOutcome::Compacted(tokens))
+        }
         Err(error) => {
             let reason = error.to_string();
+            let cancelled = matches!(error, Error::Cancelled);
             if !child {
                 context_event(
                     e,
-                    compact::estimate_tokens(input),
+                    before,
                     limit,
                     false,
                     *compacted,
-                    Some(&reason),
+                    (!cancelled).then_some(&reason),
                 );
             }
-            return Ok(CompactOutcome::Failed(reason));
+            if cancelled {
+                Err(Error::Cancelled)
+            } else {
+                Ok(CompactOutcome::Failed(reason))
+            }
         }
-    };
-    let upto = compact::apply(input, bounds, k, &summary);
-    *compacted = true;
-    let tokens = compact::estimate_tokens(input);
-    if !child {
-        if let Some(seq) = upto {
-            let _ = state
-                .db
-                .save_compaction(&e.session, &summary, seq, tokens, limit);
-        } else {
-            let _ = state.db.save_context_tokens(&e.session, tokens, limit);
-        }
-        context_event(e, tokens, limit, false, *compacted, None);
     }
-    Ok(CompactOutcome::Compacted(tokens))
 }
 
 // Shared loop for the chat agent and child `task` agents. Child runs use their
@@ -330,6 +360,9 @@ pub(crate) async fn run_loop(
             .await
             {
                 Ok(CompactOutcome::Compacted(tokens)) => context_tokens = tokens,
+                Ok(CompactOutcome::Failed(reason)) if compact::estimate_tokens(&input) >= limit => {
+                    return Err(err(reason));
+                }
                 Ok(CompactOutcome::Skipped | CompactOutcome::Failed(_)) => {}
                 Err(error) => return Err(error),
             }
