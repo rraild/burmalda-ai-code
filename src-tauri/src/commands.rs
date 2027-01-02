@@ -201,6 +201,75 @@ pub async fn sessions_messages(
 }
 
 #[tauri::command]
+pub fn assistant_info(state: State<'_, Arc<Engine>>) -> Result<Value> {
+    state.assistant_info()
+}
+
+#[tauri::command]
+pub fn assistant_session(state: State<'_, Arc<Engine>>) -> Result<Value> {
+    state.assistant_session()
+}
+
+#[tauri::command]
+pub fn assistant_notes(state: State<'_, Arc<Engine>>) -> Result<Vec<Value>> {
+    state.assistant_notes()
+}
+
+#[tauri::command]
+pub fn assistant_note_save(
+    state: State<'_, Arc<Engine>>,
+    id: Option<String>,
+    kind: String,
+    text: String,
+) -> Result<Value> {
+    state.assistant_note_save(id, kind, text)
+}
+
+#[tauri::command]
+pub fn assistant_note_delete(state: State<'_, Arc<Engine>>, id: String) -> Result<()> {
+    state.assistant_note_delete(id)
+}
+
+#[tauri::command]
+pub fn assistant_settings_get(state: State<'_, Arc<Engine>>) -> Result<Value> {
+    state.assistant_settings_get()
+}
+
+#[tauri::command]
+pub fn assistant_settings_set(
+    state: State<'_, Arc<Engine>>,
+    proactive_updates: bool,
+) -> Result<()> {
+    state.assistant_settings_set(proactive_updates)
+}
+
+#[tauri::command]
+pub fn assistant_tasks(state: State<'_, Arc<Engine>>) -> Result<Vec<Value>> {
+    state.assistant_tasks()
+}
+
+#[tauri::command]
+pub fn assistant_activity(
+    state: State<'_, Arc<Engine>>,
+    task_id: Option<String>,
+) -> Result<Vec<Value>> {
+    state.assistant_activity(task_id)
+}
+
+#[tauri::command]
+pub fn assistant_mark_read(state: State<'_, Arc<Engine>>) -> Result<()> {
+    state.assistant_mark_read()
+}
+
+#[tauri::command]
+pub async fn assistant_cancel_task(
+    state: State<'_, Arc<Engine>>,
+    task_id: String,
+) -> Result<Value> {
+    state.assistant_cancel_task(task_id).await
+}
+
+#[tauri::command]
 pub fn todos_list(state: State<'_, Arc<Engine>>, session_id: String) -> Result<Vec<Value>> {
     state.todos_list(session_id)
 }
