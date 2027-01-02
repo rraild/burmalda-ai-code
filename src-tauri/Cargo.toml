@@ -44,6 +44,10 @@ windows-registry = "0.101"
 name = "cli_path"
 test = true
 
+[[example]]
+name = "verify_update"
+test = true
+
 [profile.dev]
 debug = 0
 
